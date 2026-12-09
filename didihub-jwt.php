@@ -123,7 +123,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.1.4';
+$VERSI_BOT = '2.1.5';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -783,10 +783,12 @@ function tampilSaldoTarget(bool $cetak = true): bool
         $teksTarget = number_format($targetProfit, 2, '.', '');
     }
     if ($cetak) {
-        echo "SALDO: " . number_format($saldoSkrg, 2, '.', '') . " | Modal: " . number_format($modalAwal, 2, '.', '') . " | +/-: $tanda" . number_format($perubahan, 2, '.', '') . " | Target: $teksTarget\n";
+        // +/- hijau kalau untung, merah kalau rugi (teks paling penting).
+    $warnaPerubahan = $perubahan >= 0 ? "\033[1;32m" : "\033[1;31m";
+    echo "\033[1;35mSALDO:\033[0m \033[1;37m" . number_format($saldoSkrg, 2, '.', '') . "\033[0m | Modal: " . number_format($modalAwal, 2, '.', '') . " | +/-: $warnaPerubahan$tanda" . number_format($perubahan, 2, '.', '') . "\033[0m | Target: $teksTarget\n";
     }
     if ($mode === 'auto_bet' && $targetProfit > 0 && $perubahan >= $targetProfit) {
-        echo "TARGET PROFIT TERCAPAI! Saldo: " . number_format($saldoSkrg, 2, '.', '') . " | Modal: " . number_format($modalAwal, 2, '.', '') . " | Profit: $tanda" . number_format($perubahan, 2, '.', '') . ". Bot berhenti.\n";
+        echo "\033[1;32mTARGET PROFIT TERCAPAI! Saldo: " . number_format($saldoSkrg, 2, '.', '') . " | Modal: " . number_format($modalAwal, 2, '.', '') . " | Profit: $tanda" . number_format($perubahan, 2, '.', '') . ". Bot berhenti.\033[0m\n";
         return true;
     }
     return false;
@@ -1450,17 +1452,17 @@ function kirimTaruhan(string $game, int $roundId, string $period, string $pilih,
     }
     if ($bet === null) {
         if ($lastHttp === 401) tokenMati();
-        echo "Taruhan gagal (tidak ada balasan dari server).\n";
+        echo "\033[1;31mTaruhan gagal (tidak ada balasan dari server).\033[0m\n";
         return 'gagal';
     }
     if ($lastHttp === 401) tokenMati();
     $errCode = (int)($bet['errCode'] ?? 0);
     $betGagal = $lastHttp !== 200 || $errCode !== 0 || (isset($bet['success']) && $bet['success'] === false);
     if ($betGagal) {
-        echo "Taruhan ditolak: " . ($bet['errMsg'] ?? $bet['msg'] ?? "HTTP $lastHttp errCode $errCode") . "\n";
+        echo "\033[1;31mTaruhan ditolak: " . ($bet['errMsg'] ?? $bet['msg'] ?? "HTTP $lastHttp errCode $errCode") . "\033[0m\n";
         return 'ditolak';
     }
-    echo "Bet: $label $taruhan $satuan | Terkirim\n";
+    echo "\033[1;32mBet: $label $taruhan $satuan | Terkirim\033[0m\n";
     return 'terkirim';
 }
 
@@ -1663,8 +1665,8 @@ function jalankanWingo(): void
             $pilih = prediksiWingo($hist['items'], $strategy);
         }
         $predEn = $pilih === 'big' ? 'BIG' : 'SMALL';
-        echo "\033[33mPERIODE \033[0m: $period\n";
-        echo "\033[32mPREDIKSI\033[0m: $predEn\n";
+        echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
+        echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn\033[0m\n";
         echo "\n";
 
         $betStatus = '';
@@ -1693,13 +1695,13 @@ function jalankanWingo(): void
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
             if (saldoTersedia() < $taruhan) {
-                echo "Diamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\n";
+                echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
             // "(dari Gold)" hanya untuk taruhan betulan yang dananya
             // diambil dari gold (diamond tidak cukup).
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "TARUHAN : $taruhan koin" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('wingo', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -1762,9 +1764,9 @@ function jalankanWingo(): void
         $wr = $skorTotal > 0 ? ($skorBenar / $skorTotal * 100) : 0;
         $bgBola = warnaBola($angka);
         $bgHasil = $winlose === 'WINN' ? "\033[42m" : "\033[41m";
-        echo "RESULT  : {$bgBola} {$angka}{$huruf} \033[0m  {$bgHasil} $winlose \033[0m\n";
+        echo "\033[1;37mRESULT  \033[0m: {$bgBola} {$angka}{$huruf} \033[0m  {$bgHasil} $winlose \033[0m\n";
         echo "\n";
-        echo "[ W:$skorBenar | L:$kalah | Total:$skorTotal | WR:" . number_format($wr, 1) . "% | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
+        echo "[ \033[32mW:$skorBenar\033[0m | \033[31mL:$kalah\033[0m | Total:$skorTotal | WR:" . ($wr >= 50 ? "\033[32m" : "\033[31m") . number_format($wr, 1) . "%\033[0m | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
 
         if ($betStatus === 'terkirim') {
             // Ambil riwayat taruhan saya untuk menampilkan hasil taruhan.
@@ -1866,8 +1868,8 @@ function jalankanX50(): void
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = strtoupper($pilih);
         $oddsPilih = $warnaTaruhan[$pilih]['odds'] ?? 0;
-        echo "\033[33mPERIODE \033[0m: $period\n";
-        echo "\033[32mPREDIKSI\033[0m: $predEn ({$oddsPilih}x)\n";
+        echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
+        echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn ({$oddsPilih}x)\033[0m\n";
         echo "\n";
 
         $betStatus = '';
@@ -1896,14 +1898,14 @@ function jalankanX50(): void
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
             if (saldoTersedia() < $taruhan) {
-                echo "Diamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\n";
+                echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
             // "(dari Gold)" hanya untuk taruhan betulan yang dananya
             // diambil dari gold (diamond tidak cukup). Taruhan virtual
             // tidak diberi tambahan apa-apa.
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "TARUHAN : $taruhan diamond ($predEn {$oddsPilih}x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predEn {$oddsPilih}x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('x50', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -1991,9 +1993,9 @@ function jalankanX50(): void
         $wr = $skorTotal > 0 ? ($skorBenar / $skorTotal * 100) : 0;
         $bgHasilWarna = warnaLatar($aktual);
         $bgHasil = $winlose === 'WINN' ? "\033[42m" : "\033[41m";
-        echo "RESULT  : {$bgHasilWarna} $namaHasil \033[0m  {$bgHasil} $winlose \033[0m\n";
+        echo "\033[1;37mRESULT  \033[0m: {$bgHasilWarna} $namaHasil \033[0m  {$bgHasil} $winlose \033[0m\n";
         echo "\n";
-        echo "[ W:$skorBenar | L:$kalah | Total:$skorTotal | WR:" . number_format($wr, 1) . "% | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
+        echo "[ \033[32mW:$skorBenar\033[0m | \033[31mL:$kalah\033[0m | Total:$skorTotal | WR:" . ($wr >= 50 ? "\033[32m" : "\033[31m") . number_format($wr, 1) . "%\033[0m | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
 
         if ($betStatus === 'terkirim') {
             // Ambil riwayat taruhan saya untuk menampilkan hasil taruhan.
@@ -2096,8 +2098,8 @@ function jalankanDice(): void
         $predEn = $pilih;
         $oddsPilih = $faceOdds[$pilih] ?? null;
         $teksOdds = $oddsPilih !== null ? " ({$oddsPilih}x)" : "";
-        echo "\033[33mPERIODE \033[0m: $period\n";
-        echo "\033[32mPREDIKSI\033[0m: $predEn$teksOdds\n";
+        echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
+        echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn$teksOdds\033[0m\n";
         echo "\n";
 
         $betStatus = '';
@@ -2126,14 +2128,14 @@ function jalankanDice(): void
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
             if (saldoTersedia() < $taruhan) {
-                echo "Diamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\n";
+                echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
             // "(dari Gold)" hanya untuk taruhan betulan yang dananya
             // diambil dari gold (diamond tidak cukup). Taruhan virtual
             // tidak diberi tambahan apa-apa.
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "TARUHAN : $taruhan diamond (angka $predEn$teksOdds)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond (angka $predEn$teksOdds)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('dice', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -2222,9 +2224,9 @@ function jalankanDice(): void
         $kalah = $skorTotal - $skorBenar;
         $wr = $skorTotal > 0 ? ($skorBenar / $skorTotal * 100) : 0;
         $bgHasil = $winlose === 'WINN' ? "\033[42m" : "\033[41m";
-        echo "RESULT  : $namaHasil  {$bgHasil} $winlose \033[0m\n";
+        echo "\033[1;37mRESULT  \033[0m: $namaHasil  {$bgHasil} $winlose \033[0m\n";
         echo "\n";
-        echo "[ W:$skorBenar | L:$kalah | Total:$skorTotal | WR:" . number_format($wr, 1) . "% | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
+        echo "[ \033[32mW:$skorBenar\033[0m | \033[31mL:$kalah\033[0m | Total:$skorTotal | WR:" . ($wr >= 50 ? "\033[32m" : "\033[31m") . number_format($wr, 1) . "%\033[0m | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
 
         if ($betStatus === 'terkirim') {
             // Ambil riwayat taruhan saya untuk menampilkan hasil taruhan.
@@ -2326,8 +2328,8 @@ function jalankanDt(): void
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = namaDt($pilih);
         $oddsPilih = $dtOdds[$pilih] ?? 0;
-        echo "\033[33mPERIODE \033[0m: $period\n";
-        echo "\033[32mPREDIKSI\033[0m: $predEn ({$oddsPilih}x)\n";
+        echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
+        echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn ({$oddsPilih}x)\033[0m\n";
         echo "\n";
 
         $betStatus = '';
@@ -2356,13 +2358,13 @@ function jalankanDt(): void
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
             if (saldoTersedia() < $taruhan) {
-                echo "Diamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\n";
+                echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
             // "(dari Gold)" hanya untuk taruhan betulan yang dananya
             // diambil dari gold (diamond tidak cukup).
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "TARUHAN : $taruhan diamond ($predEn {$oddsPilih}x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predEn {$oddsPilih}x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('dt', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -2451,9 +2453,9 @@ function jalankanDt(): void
         $kalah = $skorTotal - $skorBenar;
         $wr = $skorTotal > 0 ? ($skorBenar / $skorTotal * 100) : 0;
         $bgHasil = $winlose === 'WINN' ? "\033[42m" : "\033[41m";
-        echo "RESULT  : $tampilHasil  {$bgHasil} $winlose \033[0m\n";
+        echo "\033[1;37mRESULT  \033[0m: $tampilHasil  {$bgHasil} $winlose \033[0m\n";
         echo "\n";
-        echo "[ W:$skorBenar | L:$kalah | Total:$skorTotal | WR:" . number_format($wr, 1) . "% | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
+        echo "[ \033[32mW:$skorBenar\033[0m | \033[31mL:$kalah\033[0m | Total:$skorTotal | WR:" . ($wr >= 50 ? "\033[32m" : "\033[31m") . number_format($wr, 1) . "%\033[0m | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
 
         if ($betStatus === 'terkirim') {
             // Ambil riwayat taruhan saya untuk menampilkan hasil taruhan.
@@ -2557,8 +2559,8 @@ function jalankan5d(): void
         // hasil baru nanti (daftar bergeser satu saat ronde selesai).
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = nama5d($pilih);
-        echo "\033[33mPERIODE \033[0m: $period\n";
-        echo "\033[32mPREDIKSI\033[0m: $predEn (2x) [SUM]\n";
+        echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
+        echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn (2x) [SUM]\033[0m\n";
         echo "\n";
 
         $betStatus = '';
@@ -2587,13 +2589,13 @@ function jalankan5d(): void
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
             if (saldoTersedia() < $taruhan) {
-                echo "Diamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\n";
+                echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
             // "(dari Gold)" hanya untuk taruhan betulan yang dananya
             // diambil dari gold (diamond tidak cukup).
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "TARUHAN : $taruhan koin (SUM $predEn 2x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin (SUM $predEn 2x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('5d', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -2687,9 +2689,9 @@ function jalankan5d(): void
         $kalah = $skorTotal - $skorBenar;
         $wr = $skorTotal > 0 ? ($skorBenar / $skorTotal * 100) : 0;
         $bgHasil = $winlose === 'WINN' ? "\033[42m" : "\033[41m";
-        echo "RESULT  : $namaHasilTampil  {$bgHasil} $winlose \033[0m\n";
+        echo "\033[1;37mRESULT  \033[0m: $namaHasilTampil  {$bgHasil} $winlose \033[0m\n";
         echo "\n";
-        echo "[ W:$skorBenar | L:$kalah | Total:$skorTotal | WR:" . number_format($wr, 1) . "% | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
+        echo "[ \033[32mW:$skorBenar\033[0m | \033[31mL:$kalah\033[0m | Total:$skorTotal | WR:" . ($wr >= 50 ? "\033[32m" : "\033[31m") . number_format($wr, 1) . "%\033[0m | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
 
         if ($betStatus === 'terkirim') {
             // Ambil riwayat taruhan saya untuk menampilkan hasil taruhan.
