@@ -123,13 +123,16 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.1.5';
+$VERSI_BOT = '2.1.6';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
 // Link daftar DIDIHUB pakai referral GAWIR (dipakai kalau pengguna
 // memilih "Daftar DIDIHUB" saat bot meminta login).
 define('URL_DAFTAR_DIDIHUB', 'https://ddh32.com/register?spreadCode=75Y6W');
+// Telegram admin bot (dipakai kalau pengguna memilih "Hubungi admin"
+// saat bot meminta kunci lisensi, dan di pesan lisensi habis/tidak dikenal).
+define('URL_ADMIN_TELEGRAM', 'https://t.me/oooGAWIRooo');
 
 // Status lisensi singkat untuk baris info di bawah logo (diisi
 // cekLisensi() setelah kunci diperiksa).
@@ -448,11 +451,25 @@ function cekLisensi(): void
         return;
     }
     $kunci = trim((string)($cfg['lisensi_key'] ?? ''));
-    if ($kunci === '') {
+    // Belum ada kunci tersimpan: tawarkan menu — masukkan kunci
+    // sendiri, atau hubungi admin lewat Telegram. Menu berulang
+    // sampai kunci dimasukkan (atau Ctrl+C).
+    while ($kunci === '') {
+        echo "\n\033[1;36mLISENSI BOT:\033[0m\n";
+        echo "  1. Masukkan lisensi\n";
+        echo "  2. Hubungi admin (Telegram)\n";
+        $pilihLisensi = tanya("Pilih [1/2, Enter = 1]: ", '1');
+        if ($pilihLisensi === '2') {
+            if (bukaBrowser(URL_ADMIN_TELEGRAM)) {
+                echo "Membuka Telegram admin... Minta kunci lisensinya, lalu kembali ke sini.\n";
+            } else {
+                echo "Tidak bisa membuka Telegram otomatis. Buka manual: " . URL_ADMIN_TELEGRAM . "\n";
+            }
+            continue; // kembali ke menu — setelah dapat kunci, pilih 1
+        }
         $kunci = trim(tanya("Masukkan kunci lisensi bot: "));
         if ($kunci === '') {
-            echo "Kunci lisensi wajib diisi. Minta kuncinya ke admin bot.\n";
-            exit(1);
+            echo "Kunci lisensi wajib diisi. Pilih 1 untuk memasukkan kunci, atau 2 untuk hubungi admin.\n";
         }
     }
     $cachePath = __DIR__ . '/lisensi-cache.json';
@@ -485,13 +502,13 @@ function cekLisensi(): void
         if (is_string($hash) && password_verify($kunci, $hash)) { $cocok = $info; break; }
     }
     if (!is_array($cocok)) {
-        echo "Kunci lisensi tidak dikenal. Minta kunci yang benar ke admin bot.\n";
+        echo "Kunci lisensi tidak dikenal. Minta kunci yang benar ke admin bot (Telegram: " . URL_ADMIN_TELEGRAM . ").\n";
         exit(1);
     }
     $sekarang = $waktuServer > 0 ? $waktuServer : time();
     $exp = $cocok['exp'] ?? null;
     if (is_string($exp) && $exp !== '' && $sekarang > strtotime($exp . ' 23:59:59')) {
-        echo "Masa aktif lisensi habis pada $exp. Hubungi admin bot untuk perpanjangan.\n";
+        echo "Masa aktif lisensi habis pada $exp. Hubungi admin bot untuk perpanjangan (Telegram: " . URL_ADMIN_TELEGRAM . ").\n";
         exit(1);
     }
     // Simpan kunci supaya lain kali tidak ditanya lagi.
