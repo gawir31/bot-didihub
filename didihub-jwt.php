@@ -123,7 +123,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.1.6';
+$VERSI_BOT = '2.1.7';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -133,6 +133,20 @@ define('URL_DAFTAR_DIDIHUB', 'https://ddh32.com/register?spreadCode=75Y6W');
 // Telegram admin bot (dipakai kalau pengguna memilih "Hubungi admin"
 // saat bot meminta kunci lisensi, dan di pesan lisensi habis/tidak dikenal).
 define('URL_ADMIN_TELEGRAM', 'https://t.me/oooGAWIRooo');
+// Server lisensi + pembayaran (punya kamu, folder server/).
+// Kalau masih kosong, menu BELI LISENSI tidak tampil dan lisensi
+// dicek ke GitHub (URL_LISENSI) seperti biasa. Isi dengan alamat
+// dasar server kamu setelah backend dipasang, contoh:
+// https://bot.gawir.my.id
+define('URL_SERVER_LISENSI', '');
+// Paket lisensi (HARUS sama dengan $paket di server/config.php).
+// Harga di server yang dipakai membuat transaksi; label di sini
+// hanya untuk tampilan menu. Kunci = nomor menu (3/4/5).
+define('PAKET_LISENSI', [
+    '3' => ['harga' => 10000, 'hari' => 1, 'label' => '10K (1 hari)'],
+    '4' => ['harga' => 25000, 'hari' => 3, 'label' => '25K (3 hari)'],
+    '5' => ['harga' => 50000, 'hari' => 7, 'label' => '50K (7 hari)'],
+]);
 
 // Status lisensi singkat untuk baris info di bawah logo (diisi
 // cekLisensi() setelah kunci diperiksa).
@@ -437,6 +451,92 @@ function ambilUrl(string $url): ?array
     return ['body' => $body, 'waktuServer' => $waktuServer];
 }
 
+// Panggil API server lisensi/pembayaran (JSON). GET pakai query,
+// POST pakai body JSON. Mengembalikan array hasil atau null kalau
+// server tidak terjangkau / jawabannya bukan JSON / HTTP bukan 2xx.
+function serverApi(string $aksi, array $data = [], string $method = 'POST'): ?array
+{
+    $server = rtrim(URL_SERVER_LISENSI, '/');
+    if ($server === '') return null;
+    $url = $server . '/api.php?aksi=' . urlencode($aksi);
+    $ch = curl_init($url);
+    if (strtoupper($method) === 'GET') {
+        $url .= (strpos($url, '?') !== false ? '&' : '?') . http_build_query($data);
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPGET, true);
+    } else {
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+    }
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 20);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+    curl_setopt($ch, CURLOPT_USERAGENT, 'DIDIHUB-BOT');
+    $body = curl_exec($ch);
+    $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    if ($body === false || $http < 200 || $http >= 300) return null;
+    $j = json_decode((string)$body, true);
+    return is_array($j) ? $j : null;
+}
+
+// Beli lisensi lewat server (Tripay QRIS). Mengembalikan kunci
+// lisensi (plaintext) kalau pembayaran lunas, atau '' kalau
+// batal/kedaluwarsa/gagal. Kunci langsung disimpan ke config.json
+// supaya tidak perlu diketik manual.
+function beliLisensi(string $paketId): string
+{
+    global $cfg, $cfgPath;
+    $paket = PAKET_LISENSI[$paketId] ?? null;
+    if ($paket === null) return '';
+    // 1) Buat pesanan di server.
+    $buat = serverApi('buat-pesanan', ['paket' => $paketId]);
+    if (!is_array($buat) || ($buat['ok'] ?? false) !== true) {
+        echo "Gagal membuat pesanan: " . ($buat['pesan'] ?? 'server tidak terjangkau') . "\n";
+        return '';
+    }
+    $orderId = (string)($buat['order_id'] ?? '');
+    $jumlah = (int)($buat['amount'] ?? $paket['harga']);
+    $checkout = (string)($buat['checkout_url'] ?? '');
+    $kedaluwarsa = (int)($buat['expired_at'] ?? 0);
+    echo "Pesanan $orderId — bayar Rp" . number_format($jumlah, 0, '.', '.') . " ({$paket['label']}) lewat QRIS.\n";
+    if ($checkout !== '') {
+        if (bukaBrowser($checkout)) {
+            echo "Halaman pembayaran dibuka — scan QR dan bayar di sana.\n";
+        } else {
+            echo "Buka link pembayaran ini: $checkout\n";
+        }
+    } elseif (($buat['qr_url'] ?? '') !== '') {
+        echo "Kode QR: " . $buat['qr_url'] . "\n";
+    }
+    // 2) Tunggu pembayaran (tanya status ke server tiap 10 detik).
+    $batas = $kedaluwarsa > 0 ? $kedaluwarsa : (time() + 600);
+    while (time() < $batas) {
+        sleep(10);
+        $st = serverApi('status-pesanan', ['order_id' => $orderId], 'GET');
+        if (!is_array($st)) {
+            echo "\r(Server tidak terjangkau — menunggu...)";
+            continue;
+        }
+        $status = (string)($st['status'] ?? '');
+        if ($status === 'lunas' && ($st['kunci'] ?? '') !== '') {
+            $kunciBaru = (string)$st['kunci'];
+            $cfg['lisensi_key'] = $kunciBaru;
+            file_put_contents($cfgPath, json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+            echo "\nPembayaran diterima! Kunci lisensimu: $kunciBaru\n";
+            return $kunciBaru;
+        }
+        if ($status === 'kedaluwarsa' || $status === 'gagal') {
+            echo "\nPesanan kedaluwarsa/batal. Silakan buat pesanan baru.\n";
+            return '';
+        }
+        $sisa = max(0, $batas - time());
+        echo "\rMenunggu pembayaran... (sisa " . gmdate('i:s', $sisa) . ", Ctrl+C untuk batal)";
+    }
+    echo "\nWaktu pembayaran habis. Silakan buat pesanan baru.\n";
+    return '';
+}
+
 // Cek lisensi bot ke server utama. Kunci dimasukkan sekali, lalu
 // disimpan di config.json (lisensi_key). Masa aktif dicek dengan
 // jam server (header Date). Kalau server tidak terjangkau, pakai
@@ -446,19 +546,32 @@ function ambilUrl(string $url): ?array
 function cekLisensi(): void
 {
     global $cfg, $cfgPath;
-    if (URL_LISENSI === '') {
+    // Daftar lisensi diambil dari server kamu kalau sudah dipasang,
+    // kalau belum dari GitHub seperti biasa.
+    $urlLisensi = URL_SERVER_LISENSI !== ''
+        ? rtrim(URL_SERVER_LISENSI, '/') . '/api.php?aksi=lisensi'
+        : URL_LISENSI;
+    if ($urlLisensi === '') {
         echo "(Server lisensi belum diatur — pengecekan lisensi dilewati.)\n";
         return;
     }
     $kunci = trim((string)($cfg['lisensi_key'] ?? ''));
     // Belum ada kunci tersimpan: tawarkan menu — masukkan kunci
-    // sendiri, atau hubungi admin lewat Telegram. Menu berulang
-    // sampai kunci dimasukkan (atau Ctrl+C).
+    // sendiri, hubungi admin lewat Telegram, atau beli lisensi
+    // (kalau server sudah dipasang). Menu berulang sampai kunci
+    // dimasukkan (atau Ctrl+C).
     while ($kunci === '') {
         echo "\n\033[1;36mLISENSI BOT:\033[0m\n";
         echo "  1. Masukkan lisensi\n";
         echo "  2. Hubungi admin (Telegram)\n";
-        $pilihLisensi = tanya("Pilih [1/2, Enter = 1]: ", '1');
+        if (URL_SERVER_LISENSI !== '') {
+            echo "\n  \033[1;33mBELI LISENSI\033[0m\n";
+            foreach (PAKET_LISENSI as $id => $p) {
+                echo "  $id. {$p['label']}\n";
+            }
+        }
+        $pilihan = URL_SERVER_LISENSI !== '' ? '[1/2/3/4/5' : '[1/2';
+        $pilihLisensi = tanya("Pilih $pilihan, Enter = 1]: ", '1');
         if ($pilihLisensi === '2') {
             if (bukaBrowser(URL_ADMIN_TELEGRAM)) {
                 echo "Membuka Telegram admin... Minta kunci lisensinya, lalu kembali ke sini.\n";
@@ -467,15 +580,20 @@ function cekLisensi(): void
             }
             continue; // kembali ke menu — setelah dapat kunci, pilih 1
         }
+        if (URL_SERVER_LISENSI !== '' && isset(PAKET_LISENSI[$pilihLisensi])) {
+            $kunciBaru = beliLisensi($pilihLisensi);
+            if ($kunciBaru !== '') $kunci = $kunciBaru;
+            continue; // lunas -> keluar loop; gagal -> kembali ke menu
+        }
         $kunci = trim(tanya("Masukkan kunci lisensi bot: "));
         if ($kunci === '') {
-            echo "Kunci lisensi wajib diisi. Pilih 1 untuk memasukkan kunci, atau 2 untuk hubungi admin.\n";
+            echo "Kunci lisensi wajib diisi. Pilih 1 untuk memasukkan kunci, 2 untuk hubungi admin" . (URL_SERVER_LISENSI !== '' ? ", atau 3/4/5 untuk beli lisensi" : "") . ".\n";
         }
     }
     $cachePath = __DIR__ . '/lisensi-cache.json';
     $data = null;
     $waktuServer = 0;
-    $ambil = ambilUrl(URL_LISENSI);
+    $ambil = ambilUrl($urlLisensi);
     if ($ambil !== null) {
         $data = json_decode($ambil['body'], true);
         $waktuServer = (int)($ambil['waktuServer'] ?? 0);
