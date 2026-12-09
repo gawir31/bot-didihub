@@ -123,7 +123,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.1.2';
+$VERSI_BOT = '2.1.3';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -342,26 +342,53 @@ function tanya(string $pesan, string $bawaan = ''): string
 // (banner tetap tercetak normal di atas, tidak merusak apa pun).
 // Dipanggil ulang setiap selesai memilih menu supaya layar bersih
 // dan pilihan yang sudah dipilih tidak menumpuk.
-function tampilBanner(): void
+// Cetak 9 baris logo GAWIR + info (dipakai tampilBanner() dan
+// pasangBannerTetap()). Tiap baris diakhiri \033[K supaya sisa
+// karakter dari baris lama terhapus saat logo menimpa layar.
+function cetakLogo(): void
 {
     global $VERSI_BOT, $infoLisensi;
     $garis = str_repeat('═', 42);
-    echo "\033[r\033[2J\033[H";
     echo "\033[1;36m";
-    echo " ██████╗  █████╗ ██╗    ██╗██╗██████╗ \n";
-    echo "██╔════╝ ██╔══██╗██║    ██║██║██╔══██╗\n";
-    echo "██║  ███╗███████║██║ █╗ ██║██║██████╔╝\n";
-    echo "██║   ██║██╔══██║██║███╗██║██║██╔══██╗\n";
-    echo "╚██████╔╝██║  ██║╚███╔███╔╝██║██║  ██║\n";
-    echo " ╚═════╝ ╚═╝  ╚═╝ ╚══╝╚══╝ ╚═╝╚═╝  ╚═╝\n";
+    echo " ██████╗  █████╗ ██╗    ██╗██╗██████╗ \033[K\n";
+    echo "██╔════╝ ██╔══██╗██║    ██║██╔══██╗\033[K\n";
+    echo "██║  ███╗███████║██║ █╗ ██║██║██████╔╝\033[K\n";
+    echo "██║   ██║██╔══██║██║███╗██║██║██╔══██╗\033[K\n";
+    echo "╚██████╔╝██║  ██║╚███╔███╔╝██║██║  ██║\033[K\n";
+    echo " ╚═════╝ ╚═╝  ╚═╝ ╚══╝╚══╝ ╚═╝╚═╝  ╚═╝\033[K\n";
     echo "\033[0m";
-    echo "\033[0;90m" . $garis . "\033[0m\n";
+    echo "\033[0;90m" . $garis . "\033[0m\033[K\n";
     $info = "DIDIHUB BOT  •  v" . $VERSI_BOT;
     if ($infoLisensi !== '') $info .= "  •  " . $infoLisensi;
-    echo "\033[1;33m" . $info . "\033[0m\n";
-    echo "\033[0;90m" . $garis . "\033[0m\n";
+    echo "\033[1;33m" . $info . "\033[0m\033[K\n";
+    echo "\033[0;90m" . $garis . "\033[0m\033[K\n";
+}
+
+function tampilBanner(): void
+{
+    echo "\033[r\033[2J\033[H";
+    cetakLogo();
     // Banner 9 baris -> area gulir mulai baris 10.
     echo "\033[10;0r\033[10;1H";
+}
+
+// Pasang ulang logo GAWIR di 9 baris teratas + area gulir di
+// bawahnya, tanpa menghapus riwayat periode yang sudah tampil.
+// Dipanggil di awal tiap periode supaya logo tetap di atas
+// walau ukuran layar Termux berubah (keyboard buka/tutup
+// me-reset area gulir, sehingga logo bisa tergeser ke tengah
+// layar atau hilang). Menimpa 9 baris teratas dengan logo —
+// baris yang ditimpa adalah periode paling lama, sudah lewat.
+// Panggilan pertama dilewati karena logo baru saja dicetak
+// tampilBanner() sebelum ronde dimulai (supaya tidak ada jarak
+// kosong di bawah ringkasan sesi).
+function pasangBannerTetap(): void
+{
+    static $sudahSekali = false;
+    if (!$sudahSekali) { $sudahSekali = true; return; }
+    echo "\033[r\033[H"; // area gulir penuh, kursor ke pojok kiri atas
+    cetakLogo();         // timpa 9 baris teratas dengan logo
+    echo "\033[10;0r\033[999;1H"; // area gulir = baris 10..bawah, kursor ke bawah
 }
 
 // Kalau bot berhenti normal, kembalikan area gulir ke normal.
@@ -1633,6 +1660,7 @@ function jalankanWingo(): void
             $pilih = prediksiWingo($hist['items'], $strategy);
         }
         $predEn = $pilih === 'big' ? 'BIG' : 'SMALL';
+        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn\n";
         echo "\n";
@@ -1836,6 +1864,7 @@ function jalankanX50(): void
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = strtoupper($pilih);
         $oddsPilih = $warnaTaruhan[$pilih]['odds'] ?? 0;
+        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn ({$oddsPilih}x)\n";
         echo "\n";
@@ -2066,6 +2095,7 @@ function jalankanDice(): void
         $predEn = $pilih;
         $oddsPilih = $faceOdds[$pilih] ?? null;
         $teksOdds = $oddsPilih !== null ? " ({$oddsPilih}x)" : "";
+        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn$teksOdds\n";
         echo "\n";
@@ -2296,6 +2326,7 @@ function jalankanDt(): void
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = namaDt($pilih);
         $oddsPilih = $dtOdds[$pilih] ?? 0;
+        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn ({$oddsPilih}x)\n";
         echo "\n";
@@ -2527,6 +2558,7 @@ function jalankan5d(): void
         // hasil baru nanti (daftar bergeser satu saat ronde selesai).
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = nama5d($pilih);
+        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn (2x) [SUM]\n";
         echo "\n";
