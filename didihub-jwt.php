@@ -123,7 +123,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.1.3';
+$VERSI_BOT = '2.1.4';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -135,7 +135,9 @@ define('URL_DAFTAR_DIDIHUB', 'https://ddh32.com/register?spreadCode=75Y6W');
 // cekLisensi() setelah kunci diperiksa).
 $infoLisensi = '';
 
-// Tampilkan logo GAWIR di atas (bersihkan layar dulu).
+// Mulai baru: bersihkan layar DAN riwayat layar (scrollback)
+// supaya output dari jalan sebelumnya tidak tersisa.
+echo "\033[3J";
 tampilBanner();
 
 $cfgPath = __DIR__ . '/config.json';
@@ -342,8 +344,8 @@ function tanya(string $pesan, string $bawaan = ''): string
 // (banner tetap tercetak normal di atas, tidak merusak apa pun).
 // Dipanggil ulang setiap selesai memilih menu supaya layar bersih
 // dan pilihan yang sudah dipilih tidak menumpuk.
-// Cetak 9 baris logo GAWIR + info (dipakai tampilBanner() dan
-// pasangBannerTetap()). Tiap baris diakhiri \033[K supaya sisa
+// Cetak 9 baris logo GAWIR + info (dipakai tampilBanner()).
+// Tiap baris diakhiri \033[K supaya sisa
 // karakter dari baris lama terhapus saat logo menimpa layar.
 function cetakLogo(): void
 {
@@ -370,25 +372,6 @@ function tampilBanner(): void
     cetakLogo();
     // Banner 9 baris -> area gulir mulai baris 10.
     echo "\033[10;0r\033[10;1H";
-}
-
-// Pasang ulang logo GAWIR di 9 baris teratas + area gulir di
-// bawahnya, tanpa menghapus riwayat periode yang sudah tampil.
-// Dipanggil di awal tiap periode supaya logo tetap di atas
-// walau ukuran layar Termux berubah (keyboard buka/tutup
-// me-reset area gulir, sehingga logo bisa tergeser ke tengah
-// layar atau hilang). Menimpa 9 baris teratas dengan logo —
-// baris yang ditimpa adalah periode paling lama, sudah lewat.
-// Panggilan pertama dilewati karena logo baru saja dicetak
-// tampilBanner() sebelum ronde dimulai (supaya tidak ada jarak
-// kosong di bawah ringkasan sesi).
-function pasangBannerTetap(): void
-{
-    static $sudahSekali = false;
-    if (!$sudahSekali) { $sudahSekali = true; return; }
-    echo "\033[r\033[H"; // area gulir penuh, kursor ke pojok kiri atas
-    cetakLogo();         // timpa 9 baris teratas dengan logo
-    echo "\033[10;0r\033[999;1H"; // area gulir = baris 10..bawah, kursor ke bawah
 }
 
 // Kalau bot berhenti normal, kembalikan area gulir ke normal.
@@ -581,61 +564,81 @@ cekLisensi();
 
 // --- Menu awal: pilih game, mode + strategi, tanpa edit config.json ---
 // Pilihan hanya berlaku untuk jalan bot kali ini; config.json tidak diubah.
-echo "\033[1;36mPILIH GAME:\033[0m\n";
-echo "  1. WinGo\n";
-echo "  2. X50\n";
-echo "  3. Dice\n";
-echo "  4. Dragon Tiger\n";
-echo "  5. 5D Lotre\n";
-$pilihGame = tanya("Pilih game [1/2/3/4/5]: ", '1');
-$daftarGame = ['1' => 'wingo', '2' => 'x50', '3' => 'dice', '4' => 'dt', '5' => '5d'];
-$game = $daftarGame[$pilihGame] ?? 'wingo';
-if ($game === 'wingo') {
-    $apiBase = $apiWingo;
-    $origin = $originWingo;
-} else {
-    $apiBase = $apiMulti;
-    $origin = $originMulti;
-}
-$satuan = ($game === 'wingo' || $game === '5d') ? 'koin' : 'diamond';
-tampilBanner(); // bersihkan pilihan game yang sudah dipilih
-// Durasi 5D: 131 = Super Cepat 30 detik, 132 = Cepat 1 menit,
-// 133 = Standar 3 menit. Default 131 (sama seperti situs).
+// Tiap menu punya "0. Kembali" untuk balik ke menu sebelumnya
+// (dari PILIH GAME, 0 = keluar bot).
+$langkah = 'game';
 $type5d = 131;
-if ($game === '5d') {
-    echo "\033[1;36mPILIH DURASI 5D:\033[0m\n";
-    echo "  1. Super Cepat (30 detik)\n";
-    echo "  2. Cepat (1 menit)\n";
-    echo "  3. Standar (3 menit)\n";
-    $pilihType5d = tanya("Pilih durasi [1/2/3, Enter = 1]: ", '1');
-    $type5d = ['1' => 131, '2' => 132, '3' => 133][$pilihType5d] ?? 131;
-    tampilBanner(); // bersihkan pilihan durasi yang sudah dipilih
-}
-
-if ($userToken === '' || str_starts_with($userToken, 'ISI_')) {
-    echo "user_token belum ada di config.json — login atau daftar dulu.\n";
-    if (!mintaLogin()) {
-        echo "Login gagal. Kalau mau isi manual, ambil user_token dari cookie luck_main_token.\n";
-        exit(1);
+while (true) {
+    if ($langkah === 'game') {
+        echo "\033[1;36mPILIH GAME:\033[0m\n";
+        echo "  0. Kembali (keluar)\n";
+        echo "  1. WinGo\n";
+        echo "  2. X50\n";
+        echo "  3. Dice\n";
+        echo "  4. Dragon Tiger\n";
+        echo "  5. 5D Lotre\n";
+        $pilihGame = tanya("Pilih game [0/1/2/3/4/5]: ", '1');
+        if ($pilihGame === '0') { echo "Bot berhenti.\n"; exit(0); }
+        $daftarGame = ['1' => 'wingo', '2' => 'x50', '3' => 'dice', '4' => 'dt', '5' => '5d'];
+        $game = $daftarGame[$pilihGame] ?? 'wingo';
+        if ($game === 'wingo') {
+            $apiBase = $apiWingo;
+            $origin = $originWingo;
+        } else {
+            $apiBase = $apiMulti;
+            $origin = $originMulti;
+        }
+        $satuan = ($game === 'wingo' || $game === '5d') ? 'koin' : 'diamond';
+        tampilBanner(); // bersihkan pilihan game yang sudah dipilih
+        $langkah = $game === '5d' ? 'durasi' : 'mode';
+    } elseif ($langkah === 'durasi') {
+        // Durasi 5D: 131 = Super Cepat 30 detik, 132 = Cepat 1 menit,
+        // 133 = Standar 3 menit. Default 131 (sama seperti situs).
+        echo "\033[1;36mPILIH DURASI 5D:\033[0m\n";
+        echo "  0. Kembali (pilih game)\n";
+        echo "  1. Super Cepat (30 detik)\n";
+        echo "  2. Cepat (1 menit)\n";
+        echo "  3. Standar (3 menit)\n";
+        $pilihType5d = tanya("Pilih durasi [0/1/2/3, Enter = 1]: ", '1');
+        if ($pilihType5d === '0') { tampilBanner(); $langkah = 'game'; continue; }
+        $type5d = ['1' => 131, '2' => 132, '3' => 133][$pilihType5d] ?? 131;
+        tampilBanner(); // bersihkan pilihan durasi yang sudah dipilih
+        $langkah = 'mode';
+    } elseif ($langkah === 'mode') {
+        // Login dulu kalau token belum ada (hanya sekali — kalau
+        // token sudah ada, langsung lanjut ke menu mode).
+        if ($userToken === '' || str_starts_with($userToken, 'ISI_')) {
+            echo "user_token belum ada di config.json — login atau daftar dulu.\n";
+            if (!mintaLogin()) {
+                echo "Login gagal. Kalau mau isi manual, ambil user_token dari cookie luck_main_token.\n";
+                exit(1);
+            }
+        }
+        echo "\n\033[1;36mPILIH MODE:\033[0m\n";
+        echo "  0. Kembali (pilih game)\n";
+        echo "  1. Prediksi saja (tidak bertaruh)\n";
+        echo "  2. Auto bet (prediksi + langsung bertaruh)\n";
+        $pilihMode = tanya("Pilih mode [0/1/2, Enter = 1]: ", '1');
+        if ($pilihMode === '0') { tampilBanner(); $langkah = $game === '5d' ? 'durasi' : 'game'; continue; }
+        $mode = $pilihMode === '2' ? 'auto_bet' : 'predict_only';
+        tampilBanner(); // bersihkan pilihan mode yang sudah dipilih
+        $langkah = 'strategi';
+    } else { // strategi
+        echo "\n\033[1;36mPILIH STRATEGI:\033[0m\n";
+        echo "  0. Kembali (pilih mode)\n";
+        echo "  1. Adaptive (backtest, pakai yang sedang akurat)\n";
+        echo "  2. Trend (ikut mayoritas)\n";
+        echo "  3. Reversal (streak 3x+ -> berbalik)\n";
+        echo "  4. Follow (ikut streak 2x+)\n";
+        echo "  5. Random (acak)\n";
+        $pilihStrategi = tanya("Pilih strategi [0/1-5, Enter = 1]: ", '1');
+        if ($pilihStrategi === '0') { tampilBanner(); $langkah = 'mode'; continue; }
+        $daftarStrategi = ['1' => 'adaptive', '2' => 'trend', '3' => 'reversal', '4' => 'follow', '5' => 'random'];
+        $strategy = $daftarStrategi[$pilihStrategi] ?? 'adaptive';
+        tampilBanner(); // bersihkan pilihan strategi yang sudah dipilih
+        break;
     }
 }
-
-echo "\n\033[1;36mPILIH MODE:\033[0m\n";
-echo "  1. Prediksi saja (tidak bertaruh)\n";
-echo "  2. Auto bet (prediksi + langsung bertaruh)\n";
-$pilihMode = tanya("Pilih mode [1/2, Enter = 1]: ", '1');
-$mode = $pilihMode === '2' ? 'auto_bet' : 'predict_only';
-tampilBanner(); // bersihkan pilihan mode yang sudah dipilih
-echo "\n\033[1;36mPILIH STRATEGI:\033[0m\n";
-echo "  1. Adaptive (backtest, pakai yang sedang akurat)\n";
-echo "  2. Trend (ikut mayoritas)\n";
-echo "  3. Reversal (streak 3x+ -> berbalik)\n";
-echo "  4. Follow (ikut streak 2x+)\n";
-echo "  5. Random (acak)\n";
-$pilihStrategi = tanya("Pilih strategi [1-5, Enter = 1]: ", '1');
-$daftarStrategi = ['1' => 'adaptive', '2' => 'trend', '3' => 'reversal', '4' => 'follow', '5' => 'random'];
-$strategy = $daftarStrategi[$pilihStrategi] ?? 'adaptive';
-tampilBanner(); // bersihkan pilihan strategi yang sudah dipilih
 // Nominal + Martingale hanya ditanya kalau auto bet.
 $martingale = false;
 $martingaleMax = 7;
@@ -1660,7 +1663,6 @@ function jalankanWingo(): void
             $pilih = prediksiWingo($hist['items'], $strategy);
         }
         $predEn = $pilih === 'big' ? 'BIG' : 'SMALL';
-        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn\n";
         echo "\n";
@@ -1864,7 +1866,6 @@ function jalankanX50(): void
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = strtoupper($pilih);
         $oddsPilih = $warnaTaruhan[$pilih]['odds'] ?? 0;
-        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn ({$oddsPilih}x)\n";
         echo "\n";
@@ -2095,7 +2096,6 @@ function jalankanDice(): void
         $predEn = $pilih;
         $oddsPilih = $faceOdds[$pilih] ?? null;
         $teksOdds = $oddsPilih !== null ? " ({$oddsPilih}x)" : "";
-        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn$teksOdds\n";
         echo "\n";
@@ -2326,7 +2326,6 @@ function jalankanDt(): void
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = namaDt($pilih);
         $oddsPilih = $dtOdds[$pilih] ?? 0;
-        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn ({$oddsPilih}x)\n";
         echo "\n";
@@ -2558,7 +2557,6 @@ function jalankan5d(): void
         // hasil baru nanti (daftar bergeser satu saat ronde selesai).
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = nama5d($pilih);
-        pasangBannerTetap(); // logo GAWIR tetap di atas
         echo "\033[33mPERIODE \033[0m: $period\n";
         echo "\033[32mPREDIKSI\033[0m: $predEn (2x) [SUM]\n";
         echo "\n";

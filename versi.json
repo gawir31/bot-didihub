@@ -1,1 +1,1 @@
-{"catatan":"Logo GAWIR dipasang ulang di awal tiap periode supaya tetap di atas walau ukuran layar Termux berubah.","tanggal":"2026-12-10","versi":"2.1.3"}
+{"catatan":"Logo tidak lagi dicetak ulang tiap periode (mengotori output); mulai baru membersihkan layar + riwayat; menu punya 0. Kembali.","tanggal":"2026-12-10","versi":"2.1.4"}
