@@ -123,7 +123,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.1.0';
+$VERSI_BOT = '2.1.1';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -279,41 +279,51 @@ function cobaLoginOtomatis(): bool
 
 // Minta email + sandi, login, simpan token baru ke config.json.
 // Email + sandi disimpan di config.json supaya lain kali bot bisa
-// login otomatis. Mengembalikan true kalau berhasil.
+// login otomatis. Mengulang sampai login berhasil (pengguna bisa
+// berhenti kapan saja dengan Ctrl+C) — jadi salah ketik email /
+// sandi tidak membuat bot mati dan harus dijalankan ulang.
 function mintaLogin(): bool
 {
     global $cfg, $cfgPath;
     // 1. Coba dulu akun yang tersimpan di config.json (otomatis).
     if (cobaLoginOtomatis()) return true;
-    // 2. Kalau belum ada / gagal, tanya: login atau daftar baru.
-    echo "\033[1;36mAKUN DIDIHUB:\033[0m\n";
-    echo "  1. Login DIDIHUB (sudah punya akun)\n";
-    echo "  2. Daftar DIDIHUB (baru, pakai referral GAWIR)\n";
-    $pilihAkun = tanya("Pilih [1/2, Enter = 1]: ", '1');
-    if ($pilihAkun === '2') {
-        echo "Membuka pendaftaran DIDIHUB di browser...\n";
-        if (bukaBrowser(URL_DAFTAR_DIDIHUB)) {
-            echo "Browser dibuka. Setelah selesai mendaftar, jalankan lagi botnya dan pilih 1. Login DIDIHUB.\n";
-        } else {
-            echo "Tidak bisa membuka browser otomatis. Buka manual link ini:\n" . URL_DAFTAR_DIDIHUB . "\n";
-            echo "Setelah selesai mendaftar, jalankan lagi botnya dan pilih 1. Login DIDIHUB.\n";
+    $pesan = '';
+    while (true) {
+        tampilBanner();
+        if ($pesan !== '') echo $pesan . "\n";
+        // 2. Pilih: login atau daftar baru.
+        echo "\033[1;36mAKUN DIDIHUB:\033[0m\n";
+        echo "  1. login DIDIHUB\n";
+        echo "  2. daftar DIDIHUB\n";
+        $pilihAkun = tanya("Pilih [1/2, Enter = 1]: ", '1');
+        if ($pilihAkun === '2') {
+            echo "Membuka pendaftaran DIDIHUB di browser...\n";
+            if (bukaBrowser(URL_DAFTAR_DIDIHUB)) {
+                echo "Browser dibuka. Setelah selesai mendaftar, kembali ke sini dan login dengan akun barumu.\n";
+            } else {
+                echo "Tidak bisa membuka browser otomatis. Buka manual link ini:\n" . URL_DAFTAR_DIDIHUB . "\n";
+                echo "Setelah selesai mendaftar, kembali ke sini dan login dengan akun barumu.\n";
+            }
+            // Lanjut ke login (pilihan 1) tanpa keluar dari bot.
         }
-        exit(0);
+        // 3. Login pakai email + sandi.
+        $email = tanya("Email (atau nomor HP): ", '');
+        if ($email === '') { $pesan = "Email kosong. Coba lagi."; continue; }
+        $sandi = bacaSandi("Sandi (tidak terlihat saat diketik): ");
+        if ($sandi === '') { $pesan = "Sandi kosong. Coba lagi."; continue; }
+        $token = loginEmail($email, $sandi);
+        if ($token === null || $token === '') {
+            $pesan = "Akun tidak terdeteksi (email/sandi salah atau server tidak merespons). Coba lagi.";
+            continue;
+        }
+        simpanToken($token);
+        $cfg['email'] = $email;
+        $cfg['password'] = $sandi;
+        file_put_contents($cfgPath, json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        echo "Login berhasil. Token baru tersimpan di config.json (berlaku ~24 jam).\n";
+        echo "Email + sandi tersimpan di config.json untuk login otomatis berikutnya.\n";
+        return true;
     }
-    // 3. Login pakai email + sandi.
-    $email = tanya("Email (atau nomor HP): ", '');
-    if ($email === '') { echo "Email kosong, batal.\n"; return false; }
-    $sandi = bacaSandi("Sandi (tidak terlihat saat diketik): ");
-    if ($sandi === '') { echo "Sandi kosong, batal.\n"; return false; }
-    $token = loginEmail($email, $sandi);
-    if ($token === null || $token === '') return false;
-    simpanToken($token);
-    $cfg['email'] = $email;
-    $cfg['password'] = $sandi;
-    file_put_contents($cfgPath, json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-    echo "Login berhasil. Token baru tersimpan di config.json (berlaku ~24 jam).\n";
-    echo "Email + sandi tersimpan di config.json untuk login otomatis berikutnya.\n";
-    return true;
 }
 
 function tanya(string $pesan, string $bawaan = ''): string
