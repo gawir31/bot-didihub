@@ -1,1 +1,1 @@
-{"catatan":"Lisensi + update dari server utama; config.json dibuat otomatis kalau belum ada.","tanggal":"2026-12-09","versi":"2.0.0"}
+{"catatan":"Perbaiki fatal error tanya() di cekLisensi (argumen ke-2 kini opsional); config.json dibuat otomatis kalau belum ada.","tanggal":"2026-12-09","versi":"2.0.1"}

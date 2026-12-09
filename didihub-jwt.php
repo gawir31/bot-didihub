@@ -123,7 +123,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.0.0';
+$VERSI_BOT = '2.0.1';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -291,7 +291,7 @@ function mintaLogin(): bool
     return true;
 }
 
-function tanya(string $pesan, string $bawaan): string
+function tanya(string $pesan, string $bawaan = ''): string
 {
     echo $pesan;
     $jawab = fgets(STDIN);
