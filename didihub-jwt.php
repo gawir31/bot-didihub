@@ -123,10 +123,20 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.0.1';
+$VERSI_BOT = '2.1.0';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
+// Link daftar DIDIHUB pakai referral GAWIR (dipakai kalau pengguna
+// memilih "Daftar DIDIHUB" saat bot meminta login).
+define('URL_DAFTAR_DIDIHUB', 'https://ddh32.com/register?spreadCode=75Y6W');
+
+// Status lisensi singkat untuk baris info di bawah logo (diisi
+// cekLisensi() setelah kunci diperiksa).
+$infoLisensi = '';
+
+// Tampilkan logo GAWIR di atas (bersihkan layar dulu).
+tampilBanner();
 
 $cfgPath = __DIR__ . '/config.json';
 if (!file_exists($cfgPath)) {
@@ -275,7 +285,22 @@ function mintaLogin(): bool
     global $cfg, $cfgPath;
     // 1. Coba dulu akun yang tersimpan di config.json (otomatis).
     if (cobaLoginOtomatis()) return true;
-    // 2. Kalau belum ada / gagal, tanya ke pengguna.
+    // 2. Kalau belum ada / gagal, tanya: login atau daftar baru.
+    echo "\033[1;36mAKUN DIDIHUB:\033[0m\n";
+    echo "  1. Login DIDIHUB (sudah punya akun)\n";
+    echo "  2. Daftar DIDIHUB (baru, pakai referral GAWIR)\n";
+    $pilihAkun = tanya("Pilih [1/2, Enter = 1]: ", '1');
+    if ($pilihAkun === '2') {
+        echo "Membuka pendaftaran DIDIHUB di browser...\n";
+        if (bukaBrowser(URL_DAFTAR_DIDIHUB)) {
+            echo "Browser dibuka. Setelah selesai mendaftar, jalankan lagi botnya dan pilih 1. Login DIDIHUB.\n";
+        } else {
+            echo "Tidak bisa membuka browser otomatis. Buka manual link ini:\n" . URL_DAFTAR_DIDIHUB . "\n";
+            echo "Setelah selesai mendaftar, jalankan lagi botnya dan pilih 1. Login DIDIHUB.\n";
+        }
+        exit(0);
+    }
+    // 3. Login pakai email + sandi.
     $email = tanya("Email (atau nomor HP): ", '');
     if ($email === '') { echo "Email kosong, batal.\n"; return false; }
     $sandi = bacaSandi("Sandi (tidak terlihat saat diketik): ");
@@ -298,6 +323,68 @@ function tanya(string $pesan, string $bawaan = ''): string
     if ($jawab === false) return $bawaan;
     $jawab = trim($jawab);
     return $jawab === '' ? $bawaan : $jawab;
+}
+
+// Logo GAWIR (ASCII art) di atas layar + area gulir: banner dicetak
+// sekali di atas, lalu area gulir dibatasi ke baris di bawah banner
+// supaya logo tetap di atas selama bot berjalan. Terminal yang
+// tidak mendukung scroll region akan mengabaikan perintah itu
+// (banner tetap tercetak normal di atas, tidak merusak apa pun).
+// Dipanggil ulang setiap selesai memilih menu supaya layar bersih
+// dan pilihan yang sudah dipilih tidak menumpuk.
+function tampilBanner(): void
+{
+    global $VERSI_BOT, $infoLisensi;
+    $garis = str_repeat('═', 42);
+    echo "\033[r\033[2J\033[H";
+    echo "\033[1;36m";
+    echo " ██████╗  █████╗ ██╗    ██╗██╗██████╗ \n";
+    echo "██╔════╝ ██╔══██╗██║    ██║██║██╔══██╗\n";
+    echo "██║  ███╗███████║██║ █╗ ██║██║██████╔╝\n";
+    echo "██║   ██║██╔══██║██║███╗██║██║██╔══██╗\n";
+    echo "╚██████╔╝██║  ██║╚███╔███╔╝██║██║  ██║\n";
+    echo " ╚═════╝ ╚═╝  ╚═╝ ╚══╝╚══╝ ╚═╝╚═╝  ╚═╝\n";
+    echo "\033[0m";
+    echo "\033[0;90m" . $garis . "\033[0m\n";
+    $info = "DIDIHUB BOT  •  v" . $VERSI_BOT;
+    if ($infoLisensi !== '') $info .= "  •  " . $infoLisensi;
+    echo "\033[1;33m" . $info . "\033[0m\n";
+    echo "\033[0;90m" . $garis . "\033[0m\n";
+    // Banner 9 baris -> area gulir mulai baris 10.
+    echo "\033[10;0r\033[10;1H";
+}
+
+// Kalau bot berhenti normal, kembalikan area gulir ke normal.
+// (Kalau berhenti pakai Ctrl+C, area gulir dipulihkan saat bot
+// dijalankan lagi — tampilBanner() selalu reset dulu. Kalau layar
+// terasa aneh setelah Ctrl+C, ketik: reset)
+register_shutdown_function(function () { echo "\033[r"; });
+
+// Buka URL di browser HP (untuk pendaftaran DIDIHUB). Coba
+// Termux:API dulu, lalu Android Activity Manager (Chrome dulu,
+// kalau gagal pakai browser bawaan). Mengembalikan true kalau
+// perintah pembuka berhasil dijalankan.
+function bukaBrowser(string $url): bool
+{
+    $u = escapeshellarg($url);
+    // 1) Termux:API (perlu aplikasi Termux:API + paket termux-api).
+    $ada = trim((string)shell_exec('command -v termux-open-url 2>/dev/null'));
+    if ($ada !== '') {
+        exec("termux-open-url $u >/dev/null 2>&1 &");
+        return true;
+    }
+    // 2) Android Activity Manager.
+    $am = trim((string)shell_exec('command -v am 2>/dev/null'));
+    if ($am === '' && is_executable('/system/bin/am')) $am = '/system/bin/am';
+    if ($am !== '') {
+        $keluar = [];
+        exec("$am start -n com.android.chrome/com.google.android.apps.chrome.Main -a android.intent.action.VIEW -d $u 2>&1", $keluar);
+        $teks = implode("\n", $keluar);
+        if (stripos($teks, 'Error') === false && stripos($teks, 'not found') === false) return true;
+        exec("$am start -a android.intent.action.VIEW -d $u >/dev/null 2>&1");
+        return true;
+    }
+    return false;
 }
 
 // Ambil URL biasa (tanpa token DIDIHUB) — untuk lisensi & update.
@@ -395,6 +482,8 @@ function cekLisensi(): void
     $nama = (string)($cocok['nama'] ?? '');
     $masa = (is_string($exp) && $exp !== '') ? "sampai $exp" : 'PERMANEN';
     echo "Lisensi aktif" . ($nama !== '' ? " ($nama)" : '') . " — berlaku $masa.\n";
+    // Status singkat untuk baris info di bawah logo GAWIR.
+    $GLOBALS['infoLisensi'] = 'Lisensi: ' . ($nama !== '' ? $nama : '?') . ' • ' . ((is_string($exp) && $exp !== '') ? "s/d $exp" : 'PERMANEN');
 }
 
 // Cek update ke server utama. Kalau ada versi baru, unduh file bot
@@ -455,7 +544,7 @@ cekLisensi();
 
 // --- Menu awal: pilih game, mode + strategi, tanpa edit config.json ---
 // Pilihan hanya berlaku untuk jalan bot kali ini; config.json tidak diubah.
-echo "PILIH GAME:\n";
+echo "\033[1;36mPILIH GAME:\033[0m\n";
 echo "  1. WinGo (30 detik, BIG/SMALL, saldo diamond + gold)\n";
 echo "  2. X50 (roda 54 slot, 4 warna, saldo diamond + gold)\n";
 echo "  3. Dice (3 dadu, tebak muka 1-6, saldo diamond + gold)\n";
@@ -472,32 +561,35 @@ if ($game === 'wingo') {
     $origin = $originMulti;
 }
 $satuan = ($game === 'wingo' || $game === '5d') ? 'koin' : 'diamond';
+tampilBanner(); // bersihkan pilihan game yang sudah dipilih
 // Durasi 5D: 131 = Super Cepat 30 detik, 132 = Cepat 1 menit,
 // 133 = Standar 3 menit. Default 131 (sama seperti situs).
 $type5d = 131;
 if ($game === '5d') {
-    echo "PILIH DURASI 5D:\n";
+    echo "\033[1;36mPILIH DURASI 5D:\033[0m\n";
     echo "  1. Super Cepat (30 detik)\n";
     echo "  2. Cepat (1 menit)\n";
     echo "  3. Standar (3 menit)\n";
     $pilihType5d = tanya("Pilih durasi [1/2/3, Enter = 1]: ", '1');
     $type5d = ['1' => 131, '2' => 132, '3' => 133][$pilihType5d] ?? 131;
+    tampilBanner(); // bersihkan pilihan durasi yang sudah dipilih
 }
 
 if ($userToken === '' || str_starts_with($userToken, 'ISI_')) {
-    echo "user_token belum ada di config.json — login dulu pakai email + sandi.\n";
+    echo "user_token belum ada di config.json — login atau daftar dulu.\n";
     if (!mintaLogin()) {
         echo "Login gagal. Kalau mau isi manual, ambil user_token dari cookie luck_main_token.\n";
         exit(1);
     }
 }
 
-echo "\nPILIH MODE:\n";
+echo "\n\033[1;36mPILIH MODE:\033[0m\n";
 echo "  1. Prediksi saja (tidak bertaruh)\n";
 echo "  2. Auto bet (prediksi + langsung bertaruh)\n";
 $pilihMode = tanya("Pilih mode [1/2, Enter = 1]: ", '1');
 $mode = $pilihMode === '2' ? 'auto_bet' : 'predict_only';
-echo "\nPILIH STRATEGI:\n";
+tampilBanner(); // bersihkan pilihan mode yang sudah dipilih
+echo "\n\033[1;36mPILIH STRATEGI:\033[0m\n";
 echo "  1. Adaptive (backtest, pakai yang sedang akurat)\n";
 echo "  2. Trend (ikut mayoritas)\n";
 echo "  3. Reversal (streak 3x+ -> berbalik)\n";
@@ -506,6 +598,7 @@ echo "  5. Random (acak)\n";
 $pilihStrategi = tanya("Pilih strategi [1-5, Enter = 1]: ", '1');
 $daftarStrategi = ['1' => 'adaptive', '2' => 'trend', '3' => 'reversal', '4' => 'follow', '5' => 'random'];
 $strategy = $daftarStrategi[$pilihStrategi] ?? 'adaptive';
+tampilBanner(); // bersihkan pilihan strategi yang sudah dipilih
 // Nominal + Martingale hanya ditanya kalau auto bet.
 $martingale = false;
 $martingaleMax = 7;
@@ -537,6 +630,7 @@ if ($mode === 'auto_bet') {
     $jawabTarget = tanya("Target profit ($satuan, Enter = tanpa target): ", '0');
     $targetBaru = (float)str_replace(',', '.', $jawabTarget);
     if ($targetBaru > 0) $targetProfit = $targetBaru;
+    tampilBanner(); // bersihkan pilihan nominal/Martingale/target yang sudah dipilih
 }
 $namaGame = ['wingo' => 'WinGo', 'x50' => 'X50', 'dice' => 'Dice', 'dt' => 'Dragon Tiger', '5d' => '5D Lotre'][$game];
 echo "\nGame: $namaGame | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
@@ -2578,6 +2672,14 @@ function jalankan5d(): void
 }
 
 // ---------- JALANKAN GAME YANG DIPILIH ----------
+// Layar bersih untuk ronde-ronde berikutnya: logo di atas,
+// satu baris ringkasan sesi di bawahnya.
+tampilBanner();
+echo "Login sebagai: $nick | Diamond: $saldo | Gold: $saldoGold | Modal awal: " . number_format($modalAwal, 2, '.', '') . "\n";
+echo "Game: $namaGame | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
+if ($mode === 'auto_bet' && $martingale) echo " | Martingale: AKTIF (x" . sprintf('%g', $martingaleMult) . ", maks {$martingaleMax} level)";
+if ($mode === 'auto_bet' && $targetProfit > 0) echo " | Target profit: $targetProfit $satuan";
+echo "\nBerhenti: Ctrl+C\n\n";
 if ($game === 'wingo') {
     jalankanWingo();
 } elseif ($game === 'x50') {
