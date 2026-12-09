@@ -123,7 +123,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.1.1';
+$VERSI_BOT = '2.1.2';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -555,11 +555,11 @@ cekLisensi();
 // --- Menu awal: pilih game, mode + strategi, tanpa edit config.json ---
 // Pilihan hanya berlaku untuk jalan bot kali ini; config.json tidak diubah.
 echo "\033[1;36mPILIH GAME:\033[0m\n";
-echo "  1. WinGo (30 detik, BIG/SMALL, saldo diamond + gold)\n";
-echo "  2. X50 (roda 54 slot, 4 warna, saldo diamond + gold)\n";
-echo "  3. Dice (3 dadu, tebak muka 1-6, saldo diamond + gold)\n";
-echo "  4. Dragon Tiger (2 kartu, Naga/Harimau/Seri, saldo diamond + gold)\n";
-echo "  5. 5D Lotre (5 angka, SUM High/Low/Odd/Even, saldo diamond + gold)\n";
+echo "  1. WinGo\n";
+echo "  2. X50\n";
+echo "  3. Dice\n";
+echo "  4. Dragon Tiger\n";
+echo "  5. 5D Lotre\n";
 $pilihGame = tanya("Pilih game [1/2/3/4/5]: ", '1');
 $daftarGame = ['1' => 'wingo', '2' => 'x50', '3' => 'dice', '4' => 'dt', '5' => '5d'];
 $game = $daftarGame[$pilihGame] ?? 'wingo';
@@ -738,7 +738,11 @@ function saldoTersedia(): float
 // Tampilkan saldo saat ini + modal awal + perubahan +/- + progres
 // target profit. Mengembalikan true kalau target profit tercapai
 // (bot harus berhenti), false kalau lanjut.
-function tampilSaldoTarget(): bool
+// Tampilkan SALDO | Modal | +/- | Target di samping TARUHAN
+// (dipanggil setelah taruhan dikirim). Kalau $cetak false, hanya
+// periksa apakah target tercapai tanpa mencetak (dipakai di akhir
+// periode). Persentase target tidak ditampilkan.
+function tampilSaldoTarget(bool $cetak = true): bool
 {
     global $mode, $modalAwal, $targetProfit;
     $saldoSkrg = saldoTersedia();
@@ -746,10 +750,11 @@ function tampilSaldoTarget(): bool
     $tanda = $perubahan >= 0 ? '+' : '';
     $teksTarget = '-';
     if ($targetProfit > 0) {
-        $persen = $perubahan / $targetProfit * 100;
-        $teksTarget = number_format($targetProfit, 2, '.', '') . " (" . number_format($persen, 1, '.', '') . "%)";
+        $teksTarget = number_format($targetProfit, 2, '.', '');
     }
-    echo "SALDO: " . number_format($saldoSkrg, 2, '.', '') . " | Modal: " . number_format($modalAwal, 2, '.', '') . " | +/-: $tanda" . number_format($perubahan, 2, '.', '') . " | Target: $teksTarget\n";
+    if ($cetak) {
+        echo "SALDO: " . number_format($saldoSkrg, 2, '.', '') . " | Modal: " . number_format($modalAwal, 2, '.', '') . " | +/-: $tanda" . number_format($perubahan, 2, '.', '') . " | Target: $teksTarget\n";
+    }
     if ($mode === 'auto_bet' && $targetProfit > 0 && $perubahan >= $targetProfit) {
         echo "TARGET PROFIT TERCAPAI! Saldo: " . number_format($saldoSkrg, 2, '.', '') . " | Modal: " . number_format($modalAwal, 2, '.', '') . " | Profit: $tanda" . number_format($perubahan, 2, '.', '') . ". Bot berhenti.\n";
         return true;
@@ -1364,7 +1369,6 @@ function kirimTaruhan(string $game, int $roundId, string $period, string $pilih,
 {
     global $minBet, $type, $type5d, $warnaTaruhan, $lastHttp;
     if ($taruhan < $minBet) {
-        echo "(VIRTUAL — di bawah minimum $minBet, tidak dikirim)\n";
         return 'virtual';
     }
     if ($game === 'wingo') {
@@ -1667,6 +1671,7 @@ function jalankanWingo(): void
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
             echo "TARUHAN : $taruhan koin" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('wingo', $roundId, $period, $pilih, $taruhan);
+            tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
 
         // Timer hitung mundur saja (tanpa teks) + tunggu hasil.
@@ -1753,7 +1758,7 @@ function jalankanWingo(): void
                 $saldoGold = $saldoGold2;
             }
         }
-        $capaiTarget = tampilSaldoTarget();
+        $capaiTarget = tampilSaldoTarget($mode === 'predict_only'); // auto_bet: SALDO sudah di TARUHAN
         echo "\n";
         $lastPeriod = $period;
         if ($capaiTarget) break;
@@ -1870,6 +1875,7 @@ function jalankanX50(): void
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
             echo "TARUHAN : $taruhan diamond ($predEn {$oddsPilih}x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('x50', $roundId, $period, $pilih, $taruhan);
+            tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
 
         // Timer hitung mundur saja (tanpa teks) + tunggu hasil.
@@ -1981,7 +1987,7 @@ function jalankanX50(): void
                 $saldoGold = $saldoGold2;
             }
         }
-        $capaiTarget = tampilSaldoTarget();
+        $capaiTarget = tampilSaldoTarget($mode === 'predict_only'); // auto_bet: SALDO sudah di TARUHAN
         echo "\n";
         $lastPeriod = $period;
         if ($capaiTarget) break;
@@ -2099,6 +2105,7 @@ function jalankanDice(): void
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
             echo "TARUHAN : $taruhan diamond (angka $predEn$teksOdds)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('dice', $roundId, $period, $pilih, $taruhan);
+            tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
 
         // Timer hitung mundur saja (tanpa teks) + tunggu hasil.
@@ -2211,7 +2218,7 @@ function jalankanDice(): void
                 $saldoGold = $saldoGold2;
             }
         }
-        $capaiTarget = tampilSaldoTarget();
+        $capaiTarget = tampilSaldoTarget($mode === 'predict_only'); // auto_bet: SALDO sudah di TARUHAN
         echo "\n";
         $lastPeriod = $period;
         if ($capaiTarget) break;
@@ -2327,6 +2334,7 @@ function jalankanDt(): void
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
             echo "TARUHAN : $taruhan diamond ($predEn {$oddsPilih}x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('dt', $roundId, $period, $pilih, $taruhan);
+            tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
 
         // Timer hitung mundur saja (tanpa teks) + tunggu hasil.
@@ -2439,7 +2447,7 @@ function jalankanDt(): void
                 $saldoGold = $saldoGold2;
             }
         }
-        $capaiTarget = tampilSaldoTarget();
+        $capaiTarget = tampilSaldoTarget($mode === 'predict_only'); // auto_bet: SALDO sudah di TARUHAN
         echo "\n";
         $lastPeriod = $period;
         if ($capaiTarget) break;
@@ -2557,6 +2565,7 @@ function jalankan5d(): void
             $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
             echo "TARUHAN : $taruhan koin (SUM $predEn 2x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
             $betStatus = kirimTaruhan('5d', $roundId, $period, $pilih, $taruhan);
+            tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
 
         // Timer hitung mundur saja (tanpa teks) + tunggu hasil.
@@ -2674,7 +2683,7 @@ function jalankan5d(): void
                 $saldoGold = $saldoGold2;
             }
         }
-        $capaiTarget = tampilSaldoTarget();
+        $capaiTarget = tampilSaldoTarget($mode === 'predict_only'); // auto_bet: SALDO sudah di TARUHAN
         echo "\n";
         $lastPeriod = $period;
         if ($capaiTarget) break;
