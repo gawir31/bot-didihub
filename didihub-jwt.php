@@ -123,7 +123,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.1.7';
+$VERSI_BOT = '2.1.9';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -387,8 +387,16 @@ function tampilBanner(): void
 {
     echo "\033[r\033[2J\033[H";
     cetakLogo();
-    // Banner 9 baris -> area gulir mulai baris 10.
-    echo "\033[10;0r\033[10;1H";
+    // Banner 9 baris -> area gulir mulai baris 10. Batas bawah
+    // ditulis eksplisit (jumlah baris layar) supaya bekerja di
+    // semua terminal — "\033[10;0r" (batas bawah 0) tidak dikenali
+    // sebagian terminal. Kalau ukuran tidak terbaca, pakai 0.
+    [$baris] = ukuranLayar();
+    if ($baris >= 15) {
+        echo "\033[10;{$baris}r\033[10;1H";
+    } else {
+        echo "\033[10;0r\033[10;1H";
+    }
 }
 
 // Kalau bot berhenti normal, kembalikan area gulir ke normal.
@@ -396,6 +404,58 @@ function tampilBanner(): void
 // dijalankan lagi — tampilBanner() selalu reset dulu. Kalau layar
 // terasa aneh setelah Ctrl+C, ketik: reset)
 register_shutdown_function(function () { echo "\033[r"; });
+
+// Ukuran terminal (baris, kolom) lewat `stty size`; [0, 0] kalau
+// gagal (misalnya stdin bukan terminal).
+function ukuranLayar(): array
+{
+    $out = @shell_exec('stty size 2>/dev/null');
+    if ($out === null || trim($out) === '') return [0, 0];
+    $b = preg_split('/\s+/', trim($out));
+    if (count($b) < 2) return [0, 0];
+    return [(int)$b[0], (int)$b[1]];
+}
+
+// Dua baris ringkasan sesi di bawah logo (dipakai saat mulai dan
+// saat gambar ulang header). Saldo diambil dari nilai terakhir
+// (berubah selama bot jalan); modal awal tetap.
+function cetakRingkasanSesi(): void
+{
+    global $nick, $saldo, $saldoGold, $modalAwal, $namaGame, $mode, $strategy, $nominal, $satuan, $martingale, $martingaleMult, $martingaleMax, $targetProfit;
+    echo "Login sebagai: $nick | Diamond: $saldo | Gold: $saldoGold | Modal awal: " . number_format($modalAwal, 2, '.', '') . "\n";
+    echo "Game: $namaGame | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
+    if ($mode === 'auto_bet' && $martingale) echo " | Martingale: AKTIF (x" . sprintf('%g', $martingaleMult) . ", maks {$martingaleMax} level)";
+    if ($mode === 'auto_bet' && $targetProfit > 0) echo " | Target profit: $targetProfit $satuan";
+    echo "\nBerhenti: Ctrl+C\n\n";
+}
+
+// Dipanggil di awal tiap periode. Termux mereset area gulir setiap
+// kali ukuran layar berubah (keyboard buka/tutup, rotasi HP, ganti
+// font), jadi logo yang tadinya terkunci ikut kegeser ke atas dan
+// "tertelan" output. Membandingkan ukuran saja TIDAK cukup: kalau
+// keyboard dibuka lalu ditutup dalam satu periode, ukurannya kembali
+// sama seperti semula padahal area gulirnya sudah hilang — itu
+// sebabnya logo di versi 2.1.8 masih bisa hilang walau sudah ada
+// gambar ulang saat ukuran berubah.
+// Karena itu header digambar ulang di SETIAP periode, tanpa
+// menghapus layar dan tanpa menghapus riwayat: reset area gulir,
+// cetak ulang 9 baris logo di atas, kunci lagi area gulirnya
+// (batas bawah eksplisit = jumlah baris layar, karena "\033[10;0r"
+// tidak dikenali sebagian terminal), lalu pindahkan kursor ke
+// baris paling bawah supaya output periode tidak pernah menimpa
+// logo. Logo kembali ke atas paling lambat satu periode setelah
+// layar berubah ukuran; kalau ukuran tidak terbaca atau layar
+// terlalu pendek, tidak dilakukan apa-apa.
+function gambarUlangHeader(): void
+{
+    [$baris] = ukuranLayar();
+    if ($baris < 15) return;
+    echo "\033[r"; // reset area gulir ke seluruh layar
+    echo "\033[H"; // ke pojok kiri atas
+    cetakLogo(); // cetak ulang 9 baris logo (tiap baris diakhiri \033[K)
+    echo "\033[10;{$baris}r"; // kunci lagi area gulir: baris 10 sampai bawah
+    echo "\033[{$baris};1H"; // kursor ke baris paling bawah
+}
 
 // Buka URL di browser HP (untuk pendaftaran DIDIHUB). Coba
 // Termux:API dulu, lalu Android Activity Manager (Chrome dulu,
@@ -903,7 +963,9 @@ function saldoTersedia(): float
 // Tampilkan saldo saat ini + modal awal + perubahan +/- + progres
 // target profit. Mengembalikan true kalau target profit tercapai
 // (bot harus berhenti), false kalau lanjut.
-// Tampilkan SALDO | Modal | +/- | Target di samping TARUHAN
+// Tampil dalam DUA baris supaya tidak terpotong di layar HP:
+//   SALDO: ... | +/-
+//   Modal: ... | Target: ...
 // (dipanggil setelah taruhan dikirim). Kalau $cetak false, hanya
 // periksa apakah target tercapai tanpa mencetak (dipakai di akhir
 // periode). Persentase target tidak ditampilkan.
@@ -920,7 +982,8 @@ function tampilSaldoTarget(bool $cetak = true): bool
     if ($cetak) {
         // +/- hijau kalau untung, merah kalau rugi (teks paling penting).
     $warnaPerubahan = $perubahan >= 0 ? "\033[1;32m" : "\033[1;31m";
-    echo "\033[1;35mSALDO:\033[0m \033[1;37m" . number_format($saldoSkrg, 2, '.', '') . "\033[0m | Modal: " . number_format($modalAwal, 2, '.', '') . " | +/-: $warnaPerubahan$tanda" . number_format($perubahan, 2, '.', '') . "\033[0m | Target: $teksTarget\n";
+    echo "\033[1;35mSALDO:\033[0m \033[1;37m" . number_format($saldoSkrg, 2, '.', '') . "\033[0m | +/-: $warnaPerubahan$tanda" . number_format($perubahan, 2, '.', '') . "\033[0m\n";
+    echo "Modal: " . number_format($modalAwal, 2, '.', '') . " | Target: $teksTarget\n";
     }
     if ($mode === 'auto_bet' && $targetProfit > 0 && $perubahan >= $targetProfit) {
         echo "\033[1;32mTARGET PROFIT TERCAPAI! Saldo: " . number_format($saldoSkrg, 2, '.', '') . " | Modal: " . number_format($modalAwal, 2, '.', '') . " | Profit: $tanda" . number_format($perubahan, 2, '.', '') . ". Bot berhenti.\033[0m\n";
@@ -1800,6 +1863,7 @@ function jalankanWingo(): void
             $pilih = prediksiWingo($hist['items'], $strategy);
         }
         $predEn = $pilih === 'big' ? 'BIG' : 'SMALL';
+        gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
         echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn\033[0m\n";
         echo "\n";
@@ -1833,10 +1897,7 @@ function jalankanWingo(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            // "(dari Gold)" hanya untuk taruhan betulan yang dananya
-            // diambil dari gold (diamond tidak cukup).
-            $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin\n";
             $betStatus = kirimTaruhan('wingo', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -1920,7 +1981,7 @@ function jalankanWingo(): void
             if ($info2 !== null) {
                 $saldo2 = (float)($info2['diamond'] ?? $info2['data']['diamond'] ?? $saldo);
                 $saldoGold2 = (float)($info2['gold'] ?? $info2['data']['gold'] ?? $saldoGold);
-                echo "Diamond: $saldo2 | Gold: $saldoGold2\n";
+                echo "Diamond: " . number_format($saldo2, 2, '.', '') . " | Gold: " . number_format($saldoGold2, 2, '.', '') . "\n";
                 $saldo = $saldo2;
                 $saldoGold = $saldoGold2;
             }
@@ -2003,6 +2064,7 @@ function jalankanX50(): void
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = strtoupper($pilih);
         $oddsPilih = $warnaTaruhan[$pilih]['odds'] ?? 0;
+        gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
         echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn ({$oddsPilih}x)\033[0m\n";
         echo "\n";
@@ -2036,11 +2098,7 @@ function jalankanX50(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            // "(dari Gold)" hanya untuk taruhan betulan yang dananya
-            // diambil dari gold (diamond tidak cukup). Taruhan virtual
-            // tidak diberi tambahan apa-apa.
-            $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predEn {$oddsPilih}x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predEn {$oddsPilih}x)\n";
             $betStatus = kirimTaruhan('x50', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -2149,7 +2207,7 @@ function jalankanX50(): void
             if ($info2 !== null) {
                 $saldo2 = (float)($info2['diamond'] ?? $info2['data']['diamond'] ?? $saldo);
                 $saldoGold2 = (float)($info2['gold'] ?? $info2['data']['gold'] ?? $saldoGold);
-                echo "Diamond: $saldo2 | Gold: $saldoGold2\n";
+                echo "Diamond: " . number_format($saldo2, 2, '.', '') . " | Gold: " . number_format($saldoGold2, 2, '.', '') . "\n";
                 $saldo = $saldo2;
                 $saldoGold = $saldoGold2;
             }
@@ -2233,6 +2291,7 @@ function jalankanDice(): void
         $predEn = $pilih;
         $oddsPilih = $faceOdds[$pilih] ?? null;
         $teksOdds = $oddsPilih !== null ? " ({$oddsPilih}x)" : "";
+        gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
         echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn$teksOdds\033[0m\n";
         echo "\n";
@@ -2266,11 +2325,7 @@ function jalankanDice(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            // "(dari Gold)" hanya untuk taruhan betulan yang dananya
-            // diambil dari gold (diamond tidak cukup). Taruhan virtual
-            // tidak diberi tambahan apa-apa.
-            $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond (angka $predEn$teksOdds)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond (angka $predEn$teksOdds)\n";
             $betStatus = kirimTaruhan('dice', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -2380,7 +2435,7 @@ function jalankanDice(): void
             if ($info2 !== null) {
                 $saldo2 = (float)($info2['diamond'] ?? $info2['data']['diamond'] ?? $saldo);
                 $saldoGold2 = (float)($info2['gold'] ?? $info2['data']['gold'] ?? $saldoGold);
-                echo "Diamond: $saldo2 | Gold: $saldoGold2\n";
+                echo "Diamond: " . number_format($saldo2, 2, '.', '') . " | Gold: " . number_format($saldoGold2, 2, '.', '') . "\n";
                 $saldo = $saldo2;
                 $saldoGold = $saldoGold2;
             }
@@ -2463,6 +2518,7 @@ function jalankanDt(): void
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = namaDt($pilih);
         $oddsPilih = $dtOdds[$pilih] ?? 0;
+        gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
         echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn ({$oddsPilih}x)\033[0m\n";
         echo "\n";
@@ -2496,10 +2552,7 @@ function jalankanDt(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            // "(dari Gold)" hanya untuk taruhan betulan yang dananya
-            // diambil dari gold (diamond tidak cukup).
-            $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predEn {$oddsPilih}x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predEn {$oddsPilih}x)\n";
             $betStatus = kirimTaruhan('dt', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -2609,7 +2662,7 @@ function jalankanDt(): void
             if ($info2 !== null) {
                 $saldo2 = (float)($info2['diamond'] ?? $info2['data']['diamond'] ?? $saldo);
                 $saldoGold2 = (float)($info2['gold'] ?? $info2['data']['gold'] ?? $saldoGold);
-                echo "Diamond: $saldo2 | Gold: $saldoGold2\n";
+                echo "Diamond: " . number_format($saldo2, 2, '.', '') . " | Gold: " . number_format($saldoGold2, 2, '.', '') . "\n";
                 $saldo = $saldo2;
                 $saldoGold = $saldoGold2;
             }
@@ -2694,6 +2747,7 @@ function jalankan5d(): void
         // hasil baru nanti (daftar bergeser satu saat ronde selesai).
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         $predEn = nama5d($pilih);
+        gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
         echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn (2x) [SUM]\033[0m\n";
         echo "\n";
@@ -2727,10 +2781,7 @@ function jalankan5d(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            // "(dari Gold)" hanya untuk taruhan betulan yang dananya
-            // diambil dari gold (diamond tidak cukup).
-            $dariGold = ($taruhan >= $minBet && $saldo < $taruhan) ? " (dari Gold)" : "";
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin (SUM $predEn 2x)" . ($martingale && $mgLevel > 0 ? " (Martingale x" . sprintf('%g', pow($martingaleMult, $mgLevel)) . ", kalah beruntun $loseStreak)" : "") . $dariGold . "\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin (SUM $predEn 2x)\n";
             $betStatus = kirimTaruhan('5d', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -2845,7 +2896,7 @@ function jalankan5d(): void
             if ($info2 !== null) {
                 $saldo2 = (float)($info2['diamond'] ?? $info2['data']['diamond'] ?? $saldo);
                 $saldoGold2 = (float)($info2['gold'] ?? $info2['data']['gold'] ?? $saldoGold);
-                echo "Diamond: $saldo2 | Gold: $saldoGold2\n";
+                echo "Diamond: " . number_format($saldo2, 2, '.', '') . " | Gold: " . number_format($saldoGold2, 2, '.', '') . "\n";
                 $saldo = $saldo2;
                 $saldoGold = $saldoGold2;
             }
@@ -2861,11 +2912,7 @@ function jalankan5d(): void
 // Layar bersih untuk ronde-ronde berikutnya: logo di atas,
 // satu baris ringkasan sesi di bawahnya.
 tampilBanner();
-echo "Login sebagai: $nick | Diamond: $saldo | Gold: $saldoGold | Modal awal: " . number_format($modalAwal, 2, '.', '') . "\n";
-echo "Game: $namaGame | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
-if ($mode === 'auto_bet' && $martingale) echo " | Martingale: AKTIF (x" . sprintf('%g', $martingaleMult) . ", maks {$martingaleMax} level)";
-if ($mode === 'auto_bet' && $targetProfit > 0) echo " | Target profit: $targetProfit $satuan";
-echo "\nBerhenti: Ctrl+C\n\n";
+cetakRingkasanSesi();
 if ($game === 'wingo') {
     jalankanWingo();
 } elseif ($game === 'x50') {
