@@ -124,7 +124,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.2.1';
+$VERSI_BOT = '2.2.2';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -856,9 +856,9 @@ if ($mode === 'auto_bet') {
     // Martingale selalu aktif — pilihan "1. Tidak (nominal tetap)"
     // sudah dihapus, jadi bot langsung menanyakan pengali + batas level.
     $martingale = true;
-    $jawabMult = tanya("Pengali Martingale, misal 1.5 / 1.7 / 2 / 2.5 [Enter = 2]: ", '2');
+    $jawabMult = tanya("Pengali Martingale, misal 1 (tetap) / 1.5 / 1.7 / 2 / 2.5 [Enter = 2]: ", '2');
     $multBaru = (float)str_replace(',', '.', $jawabMult);
-    if ($multBaru > 1) $martingaleMult = $multBaru;
+    if ($multBaru >= 1) $martingaleMult = $multBaru;
     if ($martingaleMult > 5) { $martingaleMult = 5.0; echo "Pengali dibatasi maksimal 5 demi keamanan.\n"; }
     $jawabMax = tanya("Batas maksimal lipat ganda, misal 7 [Enter = 7]: ", '7');
     $maxBaru = (int)$jawabMax;
