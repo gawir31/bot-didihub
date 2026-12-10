@@ -124,7 +124,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.2.0';
+$VERSI_BOT = '2.2.1';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -793,11 +793,12 @@ while (true) {
         $langkah = 'pasar';
     } elseif ($langkah === 'pasar') {
         // Pasar 5D: SUM (seperti dulu) atau Posisi A-E bergiliran
-        // (A ganjil, B genap, C ganjil, D genap, E ganjil, lalu ulang).
+        // (High/Low selang-seling: A High, B Low, C High, D Low,
+        // E High, lalu A Low, B High, dan seterusnya).
         echo "\033[1;36mPILIH PASAR 5D:\033[0m\n";
         echo "  0. Kembali (pilih durasi)\n";
         echo "  1. SUM (High/Low/Odd/Even dari jumlah 5 angka)\n";
-        echo "  2. Posisi A-E bergiliran (A ganjil, B genap, C ganjil, D genap, E ganjil)\n";
+        echo "  2. Posisi A-E bergiliran (High/Low selang-seling)\n";
         $pilihPasar = tanya("Pilih pasar [0/1/2, Enter = 1]: ", '1');
         if ($pilihPasar === '0') { tampilBanner(); $langkah = 'durasi'; continue; }
         $pasar5d = $pilihPasar === '2' ? 'posisi' : 'sum';
@@ -2704,7 +2705,7 @@ function jalankanDt(): void
 //   RESULT  : 9,1,7,2,3 = 22 (LOW, EVEN)  WINN
 //
 //   [ W:0 | L:1 | Total:1 | WR:0.0% | WS:0/0 | LS:1/1 ]
-// Posisi A-E: PREDIKSI "A ODD (2x)", RESULT "9,1,7,2,3 (A=9, ODD)".
+// Posisi A-E: PREDIKSI "A HIGH (2x)", RESULT "9,1,7,2,3 (A=9, HIGH)".
 function jalankan5d(): void
 {
     global $mode, $strategy, $nominal, $martingale, $martingaleMax, $martingaleMult, $type5d, $lastHttp, $saldo, $saldoGold, $minBet, $pasar5d, $tab5d;
@@ -2720,9 +2721,10 @@ function jalankan5d(): void
     // muncul di belakang. Asumsi awal 'lama-dulu'.
     $urutanTotal = 'lama-dulu';
     // Posisi A-E bergiliran: tiap ronde pindah ke posisi berikut
-    // (A ganjil, B genap, C ganjil, D genap, E ganjil, lalu ulang).
+    // dan High/Low selang-seling — A High, B Low, C High, D Low,
+    // E High, lalu A Low, B High, dan seterusnya.
     $posisiHuruf = ['A', 'B', 'C', 'D', 'E'];
-    $posisiBerikutnya = 0;
+    $rondePosisi = 0;
 
     while (true) {
         $round = api('GET', "/multi/5d/$type5d/curRound");
@@ -2751,8 +2753,9 @@ function jalankan5d(): void
 
         // 1. PILIH TARUHAN ronde ini.
         // SUM: prediksi dari riwayat hasil terakhir (GET /total).
-        // Posisi A-E: giliran tetap (A ganjil, B genap, C ganjil,
-        // D genap, E ganjil, lalu ulang dari A) — tidak pakai riwayat.
+        // Posisi A-E: giliran tetap (A High, B Low, C High, D Low,
+        // E High, lalu A Low, B High, dan seterusnya) — tidak pakai
+        // riwayat, posisi dan High/Low maju tiap ronde.
         // stuffNames di /total 5D urutannya terlama dulu — dibalik
         // dulu supaya terbaru dulu, lalu ambil 20 terbaru.
         $histTotal = api('GET', "/multi/5d/$type5d/total");
@@ -2764,11 +2767,12 @@ function jalankan5d(): void
         // hasil baru nanti (daftar bergeser satu saat ronde selesai).
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         if ($pasar5d === 'posisi') {
-            $posisiIdx = $posisiBerikutnya;
-            $posisiBerikutnya = ($posisiBerikutnya + 1) % 5;
+            $posisiIdx = $rondePosisi % 5;
+            $tinggi = ($rondePosisi % 2 === 0); // High, Low, High, Low, ...
+            $rondePosisi++;
             $tab5d = $posisiIdx; // tab 0-4 = A-E
-            $pilih = [true, false, true, false, true][$posisiIdx] ? '11' : '10'; // 11 Odd, 10 Even
-            $predEn = $posisiHuruf[$posisiIdx] . ' ' . ($pilih === '11' ? 'ODD' : 'EVEN');
+            $pilih = $tinggi ? '13' : '12'; // 13 High, 12 Low
+            $predEn = $posisiHuruf[$posisiIdx] . ' ' . ($pilih === '13' ? 'HIGH' : 'LOW');
         } else {
             $tab5d = 5; // SUM
             $pilihAcak = ['10', '11', '12', '13'];
@@ -2891,6 +2895,7 @@ function jalankan5d(): void
         $menang = false;
         if ($pasar5d === 'posisi') {
             // Posisi A-E: cek angka di posisi yang dipertaruhkan.
+            // High = angka 5-9, Low = angka 0-4 (aturan situs).
             $angkaHasil = angka5d($namaHasil);
             $d = $angkaHasil[$posisiIdx] ?? null;
             if ($d === null) {
@@ -2898,9 +2903,9 @@ function jalankan5d(): void
                 $lastPeriod = $period;
                 continue;
             }
-            $oeDigit = ($d % 2 === 1) ? 'O' : 'E';
-            $namaHasilTampil = "$namaHasil (" . $posisiHuruf[$posisiIdx] . "=$d, " . ($oeDigit === 'O' ? 'ODD' : 'EVEN') . ')';
-            $menang = ($pilih === '11') ? ($oeDigit === 'O') : ($oeDigit === 'E');
+            $hlDigit = ($d >= 5) ? 'H' : 'L';
+            $namaHasilTampil = "$namaHasil (" . $posisiHuruf[$posisiIdx] . "=$d, " . ($hlDigit === 'H' ? 'HIGH' : 'LOW') . ')';
+            $menang = ($pilih === '13') ? ($hlDigit === 'H') : ($hlDigit === 'L');
         } else {
             $hlHasil = $sum >= 23 ? 'H' : 'L';
             $oeHasil = ($sum % 2 === 1) ? 'O' : 'E';
