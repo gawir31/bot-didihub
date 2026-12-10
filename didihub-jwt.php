@@ -58,11 +58,12 @@
 //           GET  /multi/5d/{131,132,133}/{curRound, rounds, total}
 //           POST /multi/5d/{131,132,133}/bet
 //           body {roundId, balanceType:"gold", period, gameId,
-//                 bets:[{betAmount, betSymbol:"5#bet<N>"}]}
-//           Hanya main di tab SUM (tab index 5): N = 13 High
-//           (sum 23-45), 12 Low (sum 0-22), 11 Odd (sum ganjil),
-//           10 Even (sum genap); semua 2x. Satu hasil = LIMA
-//           angka ("9,1,7,2,3"), sum = jumlah kelimanya.
+//                 bets:[{betAmount, betSymbol:"TAB#bet<N>"}]}
+//           Tab 5 = SUM, tab 0-4 = posisi A-E. N = 13 High
+//           (sum 23-45), 12 Low (sum 0-22), 11 Odd, 10 Even
+//           (ganjil/genap dari sum di SUM, dari angka posisi di
+//           A-E); semua 2x. Satu hasil = LIMA angka ("9,1,7,2,3"),
+//           sum = jumlah kelimanya.
 //           Daftar stuffNames di /total urutannya TERLAMA dulu
 //           (situs membaliknya jadi terbaru dulu) — bot membalik
 //           juga. Saldo diamond + gold (diamond dulu, seperti
@@ -123,7 +124,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.1.9';
+$VERSI_BOT = '2.2.0';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -387,16 +388,8 @@ function tampilBanner(): void
 {
     echo "\033[r\033[2J\033[H";
     cetakLogo();
-    // Banner 9 baris -> area gulir mulai baris 10. Batas bawah
-    // ditulis eksplisit (jumlah baris layar) supaya bekerja di
-    // semua terminal — "\033[10;0r" (batas bawah 0) tidak dikenali
-    // sebagian terminal. Kalau ukuran tidak terbaca, pakai 0.
-    [$baris] = ukuranLayar();
-    if ($baris >= 15) {
-        echo "\033[10;{$baris}r\033[10;1H";
-    } else {
-        echo "\033[10;0r\033[10;1H";
-    }
+    // Banner 9 baris -> area gulir mulai baris 10.
+    echo "\033[10;0r\033[10;1H";
 }
 
 // Kalau bot berhenti normal, kembalikan area gulir ke normal.
@@ -421,40 +414,38 @@ function ukuranLayar(): array
 // (berubah selama bot jalan); modal awal tetap.
 function cetakRingkasanSesi(): void
 {
-    global $nick, $saldo, $saldoGold, $modalAwal, $namaGame, $mode, $strategy, $nominal, $satuan, $martingale, $martingaleMult, $martingaleMax, $targetProfit;
+    global $nick, $saldo, $saldoGold, $modalAwal, $namaGame, $game, $pasar5d, $mode, $strategy, $nominal, $satuan, $martingale, $martingaleMult, $martingaleMax, $targetProfit;
     echo "Login sebagai: $nick | Diamond: $saldo | Gold: $saldoGold | Modal awal: " . number_format($modalAwal, 2, '.', '') . "\n";
-    echo "Game: $namaGame | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
+    $teksPasar = ($game === '5d') ? ' | Pasar: ' . (($pasar5d ?? 'sum') === 'posisi' ? 'Posisi A-E' : 'SUM') : '';
+    echo "Game: $namaGame$teksPasar | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
     if ($mode === 'auto_bet' && $martingale) echo " | Martingale: AKTIF (x" . sprintf('%g', $martingaleMult) . ", maks {$martingaleMax} level)";
     if ($mode === 'auto_bet' && $targetProfit > 0) echo " | Target profit: $targetProfit $satuan";
     echo "\nBerhenti: Ctrl+C\n\n";
 }
 
-// Dipanggil di awal tiap periode. Termux mereset area gulir setiap
-// kali ukuran layar berubah (keyboard buka/tutup, rotasi HP, ganti
-// font), jadi logo yang tadinya terkunci ikut kegeser ke atas dan
-// "tertelan" output. Membandingkan ukuran saja TIDAK cukup: kalau
-// keyboard dibuka lalu ditutup dalam satu periode, ukurannya kembali
-// sama seperti semula padahal area gulirnya sudah hilang — itu
-// sebabnya logo di versi 2.1.8 masih bisa hilang walau sudah ada
-// gambar ulang saat ukuran berubah.
-// Karena itu header digambar ulang di SETIAP periode, tanpa
-// menghapus layar dan tanpa menghapus riwayat: reset area gulir,
-// cetak ulang 9 baris logo di atas, kunci lagi area gulirnya
-// (batas bawah eksplisit = jumlah baris layar, karena "\033[10;0r"
-// tidak dikenali sebagian terminal), lalu pindahkan kursor ke
-// baris paling bawah supaya output periode tidak pernah menimpa
-// logo. Logo kembali ke atas paling lambat satu periode setelah
-// layar berubah ukuran; kalau ukuran tidak terbaca atau layar
-// terlalu pendek, tidak dilakukan apa-apa.
+// Dipanggil di awal tiap periode. Kalau ukuran terminal berubah
+// sejak bot mulai (keyboard buka/tutup, rotasi HP, ganti font),
+// Termux mereset area gulir dan logo ikut kegeser ke atas.
+// Kalau begitu, gambar ulang logo + ringkasan sesi dan kunci lagi
+// area gulirnya. Riwayat periode di layar ikut terhapus (tetap ada
+// di scrollback). Tidak melakukan apa-apa kalau ukuran sama atau
+// tidak bisa dibaca — jadi tidak ada kedipan tiap periode.
 function gambarUlangHeader(): void
 {
-    [$baris] = ukuranLayar();
-    if ($baris < 15) return;
-    echo "\033[r"; // reset area gulir ke seluruh layar
-    echo "\033[H"; // ke pojok kiri atas
-    cetakLogo(); // cetak ulang 9 baris logo (tiap baris diakhiri \033[K)
-    echo "\033[10;{$baris}r"; // kunci lagi area gulir: baris 10 sampai bawah
-    echo "\033[{$baris};1H"; // kursor ke baris paling bawah
+    global $ukuranLayarAwal;
+    [$baris, $kolom] = ukuranLayar();
+    if ($baris <= 0 || $kolom <= 0) return;
+    $awal = $ukuranLayarAwal ?? [0, 0];
+    if ($awal === [0, 0]) {
+        // Ukuran awal belum diketahui (stty gagal saat mulai):
+        // jadikan ukuran sekarang sebagai patokan, tanpa menggambar ulang.
+        $ukuranLayarAwal = [$baris, $kolom];
+        return;
+    }
+    if ($awal === [$baris, $kolom]) return;
+    $ukuranLayarAwal = [$baris, $kolom];
+    tampilBanner();
+    cetakRingkasanSesi();
 }
 
 // Buka URL di browser HP (untuk pendaftaran DIDIHUB). Coba
@@ -763,6 +754,7 @@ cekLisensi();
 // (dari PILIH GAME, 0 = keluar bot).
 $langkah = 'game';
 $type5d = 131;
+$pasar5d = 'sum'; // 5D: 'sum' (default) atau 'posisi' (A-E bergiliran)
 while (true) {
     if ($langkah === 'game') {
         echo "\033[1;36mPILIH GAME:\033[0m\n";
@@ -798,6 +790,18 @@ while (true) {
         if ($pilihType5d === '0') { tampilBanner(); $langkah = 'game'; continue; }
         $type5d = ['1' => 131, '2' => 132, '3' => 133][$pilihType5d] ?? 131;
         tampilBanner(); // bersihkan pilihan durasi yang sudah dipilih
+        $langkah = 'pasar';
+    } elseif ($langkah === 'pasar') {
+        // Pasar 5D: SUM (seperti dulu) atau Posisi A-E bergiliran
+        // (A ganjil, B genap, C ganjil, D genap, E ganjil, lalu ulang).
+        echo "\033[1;36mPILIH PASAR 5D:\033[0m\n";
+        echo "  0. Kembali (pilih durasi)\n";
+        echo "  1. SUM (High/Low/Odd/Even dari jumlah 5 angka)\n";
+        echo "  2. Posisi A-E bergiliran (A ganjil, B genap, C ganjil, D genap, E ganjil)\n";
+        $pilihPasar = tanya("Pilih pasar [0/1/2, Enter = 1]: ", '1');
+        if ($pilihPasar === '0') { tampilBanner(); $langkah = 'durasi'; continue; }
+        $pasar5d = $pilihPasar === '2' ? 'posisi' : 'sum';
+        tampilBanner(); // bersihkan pilihan pasar yang sudah dipilih
         $langkah = 'mode';
     } elseif ($langkah === 'mode') {
         // Login dulu kalau token belum ada (hanya sekali — kalau
@@ -814,9 +818,14 @@ while (true) {
         echo "  1. Prediksi saja (tidak bertaruh)\n";
         echo "  2. Auto bet (prediksi + langsung bertaruh)\n";
         $pilihMode = tanya("Pilih mode [0/1/2, Enter = 1]: ", '1');
-        if ($pilihMode === '0') { tampilBanner(); $langkah = $game === '5d' ? 'durasi' : 'game'; continue; }
+        if ($pilihMode === '0') { tampilBanner(); $langkah = $game === '5d' ? 'pasar' : 'game'; continue; }
         $mode = $pilihMode === '2' ? 'auto_bet' : 'predict_only';
         tampilBanner(); // bersihkan pilihan mode yang sudah dipilih
+        if ($game === '5d' && $pasar5d === 'posisi') {
+            // Posisi A-E: taruhan bergiliran tetap, tidak pakai strategi prediksi.
+            $strategy = 'rotasi';
+            break;
+        }
         $langkah = 'strategi';
     } else { // strategi
         echo "\n\033[1;36mPILIH STRATEGI:\033[0m\n";
@@ -868,7 +877,8 @@ if ($mode === 'auto_bet') {
     tampilBanner(); // bersihkan pilihan nominal/Martingale/target yang sudah dipilih
 }
 $namaGame = ['wingo' => 'WinGo', 'x50' => 'X50', 'dice' => 'Dice', 'dt' => 'Dragon Tiger', '5d' => '5D Lotre'][$game];
-echo "\nGame: $namaGame | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
+$teksPasar = ($game === '5d') ? ' | Pasar: ' . (($pasar5d ?? 'sum') === 'posisi' ? 'Posisi A-E' : 'SUM') : '';
+echo "\nGame: $namaGame$teksPasar | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
 if ($mode === 'auto_bet' && $martingale) echo " | Martingale: AKTIF (x" . sprintf('%g', $martingaleMult) . ", maks {$martingaleMax} level)";
 if ($mode === 'auto_bet' && $targetProfit > 0) echo " | Target profit: $targetProfit $satuan";
 echo "\n";
@@ -1462,17 +1472,25 @@ function prediksiDt(array $list, string $strategy): string
 
 // Jumlah 5 angka 5D dari nama hasil server ("9,1,7,2,3").
 // Mengembalikan null kalau tidak bisa dibaca.
-function sum5d(?string $nama): ?int
+// Ambil 5 angka hasil 5D sebagai array, atau null kalau format tidak dikenal.
+function angka5d(?string $nama): ?array
 {
     if ($nama === null) return null;
     $bagi = preg_split('/[\s,;]+/', trim($nama));
     if (!is_array($bagi) || count($bagi) !== 5) return null;
-    $jumlah = 0;
+    $angka = [];
     foreach ($bagi as $d) {
         if (!is_numeric(trim($d))) return null;
-        $jumlah += (int)trim($d);
+        $angka[] = (int)trim($d);
     }
-    return $jumlah;
+    return $angka;
+}
+
+function sum5d(?string $nama): ?int
+{
+    $angka = angka5d($nama);
+    if ($angka === null) return null;
+    return array_sum($angka);
 }
 
 // Satu prediksi biner 5D SUM dari riwayat (terbaru dulu):
@@ -1597,7 +1615,7 @@ function warnaBola(int $angka): string
 // tetap berjalan sampai taruhan mencapai minimum dan betulan terkirim.
 function kirimTaruhan(string $game, int $roundId, string $period, string $pilih, int $taruhan): string
 {
-    global $minBet, $type, $type5d, $warnaTaruhan, $lastHttp;
+    global $minBet, $type, $type5d, $warnaTaruhan, $lastHttp, $tab5d;
     if ($taruhan < $minBet) {
         return 'virtual';
     }
@@ -1628,16 +1646,19 @@ function kirimTaruhan(string $game, int $roundId, string $period, string $pilih,
         $label = $pilih;
         $satuan = 'diamond';
     } elseif ($game === '5d') {
-        // Hanya main di tab SUM (tab index 5): betSymbol "5#bet<N>",
-        // N = 13 High, 12 Low, 11 Odd, 10 Even. Saldo gold.
+        // Tab 5 = SUM, tab 0-4 = posisi A-E. betSymbol "TAB#bet<N>",
+        // N = 13 High, 12 Low, 11 Odd, 10 Even (sama di semua tab).
+        // $tab5d diatur tiap periode oleh jalankan5d (default 5 = SUM).
+        $tab = $tab5d ?? 5;
         $bet = api('POST', "/multi/5d/$type5d/bet", [
             'roundId' => $roundId,
             'balanceType' => 'gold',
             'period' => $period,
             'gameId' => $type5d,
-            'bets' => [['betAmount' => $taruhan, 'betSymbol' => '5#bet' . $pilih]],
+            'bets' => [['betAmount' => $taruhan, 'betSymbol' => $tab . '#bet' . $pilih]],
         ]);
-        $label = ['13' => 'HIGH', '12' => 'LOW', '11' => 'ODD', '10' => 'EVEN'][$pilih] ?? $pilih;
+        $namaOpsi = ['13' => 'HIGH', '12' => 'LOW', '11' => 'ODD', '10' => 'EVEN'][$pilih] ?? $pilih;
+        $label = $tab === 5 ? $namaOpsi : (['A', 'B', 'C', 'D', 'E'][$tab] ?? '') . ' ' . $namaOpsi;
         $satuan = 'koin';
     } else { // dt
         $bet = api('POST', '/multi/td/134/bet', [
@@ -2674,8 +2695,8 @@ function jalankanDt(): void
     }
 }
 
-// ---------- LOOP 5D LOTRE (SUM) ----------
-// Format tampilan per periode:
+// ---------- LOOP 5D LOTRE (SUM / Posisi A-E) ----------
+// Format tampilan per periode (SUM):
 //   PERIODE : 202612085674
 //   PREDIKSI: HIGH (2x) [SUM]
 //
@@ -2683,9 +2704,10 @@ function jalankanDt(): void
 //   RESULT  : 9,1,7,2,3 = 22 (LOW, EVEN)  WINN
 //
 //   [ W:0 | L:1 | Total:1 | WR:0.0% | WS:0/0 | LS:1/1 ]
+// Posisi A-E: PREDIKSI "A ODD (2x)", RESULT "9,1,7,2,3 (A=9, ODD)".
 function jalankan5d(): void
 {
-    global $mode, $strategy, $nominal, $martingale, $martingaleMax, $martingaleMult, $type5d, $lastHttp, $saldo, $saldoGold, $minBet;
+    global $mode, $strategy, $nominal, $martingale, $martingaleMax, $martingaleMult, $type5d, $lastHttp, $saldo, $saldoGold, $minBet, $pasar5d, $tab5d;
     $skorBenar = 0;
     $skorTotal = 0;
     $winStreak = 0;
@@ -2697,6 +2719,10 @@ function jalankan5d(): void
     // (situs membaliknya jadi terbaru dulu) — jadi hasil baru
     // muncul di belakang. Asumsi awal 'lama-dulu'.
     $urutanTotal = 'lama-dulu';
+    // Posisi A-E bergiliran: tiap ronde pindah ke posisi berikut
+    // (A ganjil, B genap, C ganjil, D genap, E ganjil, lalu ulang).
+    $posisiHuruf = ['A', 'B', 'C', 'D', 'E'];
+    $posisiBerikutnya = 0;
 
     while (true) {
         $round = api('GET', "/multi/5d/$type5d/curRound");
@@ -2723,33 +2749,45 @@ function jalankan5d(): void
             if ($durasi > 0) $batasTunggu = max(60, $durasi + 30);
         }
 
-        // 1. PREDIKSI dari riwayat hasil terakhir (GET /total).
+        // 1. PILIH TARUHAN ronde ini.
+        // SUM: prediksi dari riwayat hasil terakhir (GET /total).
+        // Posisi A-E: giliran tetap (A ganjil, B genap, C ganjil,
+        // D genap, E ganjil, lalu ulang dari A) — tidak pakai riwayat.
         // stuffNames di /total 5D urutannya terlama dulu — dibalik
         // dulu supaya terbaru dulu, lalu ambil 20 terbaru.
-        $pilihAcak = ['10', '11', '12', '13'];
-        $pilih = $pilihAcak[mt_rand(0, 3)];
         $histTotal = api('GET', "/multi/5d/$type5d/total");
         if (tokenBermasalah($histTotal)) {
             tokenMati();
             $histTotal = api('GET', "/multi/5d/$type5d/total");
         }
-        $namaRiwayat = [];
-        if ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) {
-            $namaRiwayat = array_reverse($histTotal['stuffNames']);
-            $namaRiwayat = array_slice($namaRiwayat, 0, 20);
-        }
-        if (count($namaRiwayat) > 0) {
-            $itemsRiwayat = [];
-            foreach ($namaRiwayat as $nm) $itemsRiwayat[] = ['resultBoxStuffName' => $nm];
-            $pilih = prediksi5d($itemsRiwayat, $strategy);
-        }
         // Simpan daftar total saat ronde ini dimulai, untuk mendeteksi
         // hasil baru nanti (daftar bergeser satu saat ronde selesai).
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
-        $predEn = nama5d($pilih);
+        if ($pasar5d === 'posisi') {
+            $posisiIdx = $posisiBerikutnya;
+            $posisiBerikutnya = ($posisiBerikutnya + 1) % 5;
+            $tab5d = $posisiIdx; // tab 0-4 = A-E
+            $pilih = [true, false, true, false, true][$posisiIdx] ? '11' : '10'; // 11 Odd, 10 Even
+            $predEn = $posisiHuruf[$posisiIdx] . ' ' . ($pilih === '11' ? 'ODD' : 'EVEN');
+        } else {
+            $tab5d = 5; // SUM
+            $pilihAcak = ['10', '11', '12', '13'];
+            $pilih = $pilihAcak[mt_rand(0, 3)];
+            $namaRiwayat = [];
+            if ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) {
+                $namaRiwayat = array_reverse($histTotal['stuffNames']);
+                $namaRiwayat = array_slice($namaRiwayat, 0, 20);
+            }
+            if (count($namaRiwayat) > 0) {
+                $itemsRiwayat = [];
+                foreach ($namaRiwayat as $nm) $itemsRiwayat[] = ['resultBoxStuffName' => $nm];
+                $pilih = prediksi5d($itemsRiwayat, $strategy);
+            }
+            $predEn = nama5d($pilih);
+        }
         gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
-        echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn (2x) [SUM]\033[0m\n";
+        echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn (2x)" . ($pasar5d === 'posisi' ? '' : ' [SUM]') . "\033[0m\n";
         echo "\n";
 
         $betStatus = '';
@@ -2781,7 +2819,7 @@ function jalankan5d(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin (SUM $predEn 2x)\n";
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin (" . ($pasar5d === 'posisi' ? '' : 'SUM ') . "$predEn 2x)\n";
             $betStatus = kirimTaruhan('5d', $roundId, $period, $pilih, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
@@ -2848,17 +2886,30 @@ function jalankan5d(): void
             $lastPeriod = $period;
             continue;
         }
-        $hlHasil = $sum >= 23 ? 'H' : 'L';
-        $oeHasil = ($sum % 2 === 1) ? 'O' : 'E';
-        $namaHasilTampil = "$namaHasil = $sum (" . ($hlHasil === 'H' ? 'HIGH' : 'LOW') . ', ' . ($oeHasil === 'O' ? 'ODD' : 'EVEN') . ')';
-
         // Nilai prediksi: WINN / LOSS + statistik W/L/Total/WR/WS/LS.
         // WS/LS menampilkan rekor beruntun TERBANYAK (tidak di-reset).
         $menang = false;
-        if ($pilih === '13') $menang = $hlHasil === 'H';
-        elseif ($pilih === '12') $menang = $hlHasil === 'L';
-        elseif ($pilih === '11') $menang = $oeHasil === 'O';
-        elseif ($pilih === '10') $menang = $oeHasil === 'E';
+        if ($pasar5d === 'posisi') {
+            // Posisi A-E: cek angka di posisi yang dipertaruhkan.
+            $angkaHasil = angka5d($namaHasil);
+            $d = $angkaHasil[$posisiIdx] ?? null;
+            if ($d === null) {
+                echo "Hasil $period: $namaHasil (posisi tidak dikenal), lanjut tanpa skor.\n";
+                $lastPeriod = $period;
+                continue;
+            }
+            $oeDigit = ($d % 2 === 1) ? 'O' : 'E';
+            $namaHasilTampil = "$namaHasil (" . $posisiHuruf[$posisiIdx] . "=$d, " . ($oeDigit === 'O' ? 'ODD' : 'EVEN') . ')';
+            $menang = ($pilih === '11') ? ($oeDigit === 'O') : ($oeDigit === 'E');
+        } else {
+            $hlHasil = $sum >= 23 ? 'H' : 'L';
+            $oeHasil = ($sum % 2 === 1) ? 'O' : 'E';
+            $namaHasilTampil = "$namaHasil = $sum (" . ($hlHasil === 'H' ? 'HIGH' : 'LOW') . ', ' . ($oeHasil === 'O' ? 'ODD' : 'EVEN') . ')';
+            if ($pilih === '13') $menang = $hlHasil === 'H';
+            elseif ($pilih === '12') $menang = $hlHasil === 'L';
+            elseif ($pilih === '11') $menang = $oeHasil === 'O';
+            elseif ($pilih === '10') $menang = $oeHasil === 'E';
+        }
         $skorTotal++;
         if ($menang) {
             $skorBenar++;
@@ -2913,6 +2964,8 @@ function jalankan5d(): void
 // satu baris ringkasan sesi di bawahnya.
 tampilBanner();
 cetakRingkasanSesi();
+// Patokan ukuran terminal saat bot mulai jalan (untuk deteksi resize).
+$ukuranLayarAwal = ukuranLayar();
 if ($game === 'wingo') {
     jalankanWingo();
 } elseif ($game === 'x50') {
