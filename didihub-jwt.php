@@ -1,8 +1,8 @@
 #!/usr/bin/env php
 <?php
-// DIDIHUB - BOT GABUNGAN: WinGo + X50 + Dice + Dragon Tiger + 5D (satu file)
+// DIDIHUB - BOT GABUNGAN: WinGo + X50 + Dice + Dragon Tiger + 5D + HiLo (satu file)
 // =======================================================
-// Satu file untuk lima game DIDIHUB, pakai config.json yang sama.
+// Satu file untuk enam game DIDIHUB, pakai config.json yang sama.
 // Pas dibuka, bot menanyakan game dulu, lalu mode + strategi +
 // nominal + Martingale seperti biasa.
 //
@@ -68,7 +68,27 @@
 //           (situs membaliknya jadi terbaru dulu) — bot membalik
 //           juga. Saldo diamond + gold (diamond dulu, seperti
 //           semua game DIDIHUB). Minimal bet 1000.
-//   Auth (kelima game): header user_token = isi cookie
+//   HiLo  : https://didihub.com/api/main (gameId 127, rute /hilo)
+//           GET  /multi/roulette/127/{curRound, rounds, stuff, total}
+//           (data HiLo memakai awalan /multi/roulette/, BUKAN
+//           /multi/hilo/ — yang itu 404; hanya bet/order/bets
+//           yang /multi/hilo/ — sama seperti X50)
+//           POST /multi/hilo/127/bet
+//           body {roundId, balanceType:"gold", period, gameId:127,
+//                 bets:[{betAmount, betStuffInBoxId, stuffName}]}
+//           Pilihan: RED 2x, BLACK 2x, J,Q,K,A 3x
+//           (2~9 1.5x dihapus v2.4.5 atas permintaan user;
+//           juga JOKER 24x, K,A 6x, A 12x — tidak dipakai bot).
+//           Satu hasil = SATU kartu ("hearts-4" merah,
+//           "spades-Q" hitam, "JOKER"). Warna: hearts/diamonds
+//           merah, spades/clubs hitam. Riwayat dari /total
+//           (terbaru dulu, seperti X50). Durasi ronde dari curRound.
+//           Saldo diamond + gold (diamond dulu, seperti game lain).
+//           Data endpoint diperbaiki 11 Des 2026: /multi/hilo/127
+//           ternyata 404 — store module HiLo (Bt) di app bundle
+//           memanggil /multi/roulette/127/ untuk data, persis
+//           seperti X50. Taruhan HiLo BELUM teruji live.
+//   Auth (keenam game): header user_token = isi cookie
 //   luck_main_token (JWT). TIDAK ADA signature. Token berlaku
 //   sekitar 24 jam, TIDAK ADA refresh — kalau token mati (HTTP 401
 //   atau HTTP 200 + errCode), bot login ulang pakai email + sandi
@@ -124,7 +144,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.2.2';
+$VERSI_BOT = '2.4.5';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -414,12 +434,13 @@ function ukuranLayar(): array
 // (berubah selama bot jalan); modal awal tetap.
 function cetakRingkasanSesi(): void
 {
-    global $nick, $saldo, $saldoGold, $modalAwal, $namaGame, $game, $pasar5d, $mode, $strategy, $nominal, $satuan, $martingale, $martingaleMult, $martingaleMax, $targetProfit;
+    global $nick, $saldo, $saldoGold, $modalAwal, $namaGame, $game, $pasar5d, $mode, $strategy, $nominal, $satuan, $martingale, $martingaleMult, $martingaleMax, $targetProfit, $batasSaldoBawah;
     echo "Login sebagai: $nick | Diamond: $saldo | Gold: $saldoGold | Modal awal: " . number_format($modalAwal, 2, '.', '') . "\n";
     $teksPasar = ($game === '5d') ? ' | Pasar: ' . (($pasar5d ?? 'sum') === 'posisi' ? 'Posisi A-E' : 'SUM') : '';
     echo "Game: $namaGame$teksPasar | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
     if ($mode === 'auto_bet' && $martingale) echo " | Martingale: AKTIF (x" . sprintf('%g', $martingaleMult) . ", maks {$martingaleMax} level)";
     if ($mode === 'auto_bet' && $targetProfit > 0) echo " | Target profit: $targetProfit $satuan";
+    if ($mode === 'auto_bet' && $batasSaldoBawah > 0) echo " | Berhenti jika saldo < $batasSaldoBawah $satuan";
     echo "\nBerhenti: Ctrl+C\n\n";
 }
 
@@ -749,6 +770,53 @@ if (isset($argv[1]) && $argv[1] === 'update') {
 cekLisensi();
 
 // --- Menu awal: pilih game, mode + strategi, tanpa edit config.json ---
+// Kalkulator modal Martingale: hitung total modal yang diperlukan
+// untuk bertahan sampai batas lose maksimal.
+//   taruhan awal (nominal), pengali, batas lose (level)
+// Modal = nominal x (1 + pengali + pengali^2 + ... + pengali^(level-1))
+//       = nominal x (pengali^level - 1) / (pengali - 1)  [pengali > 1]
+//       = nominal x level                                [pengali = 1]
+// Contoh: nominal 1000, pengali 2, batas lose 8 -> 255000.
+// Dipanggil dari PILIH GAME (7), lalu kembali ke menu game.
+function kalkulatorModal(): void
+{
+    global $nominal;
+    echo "\033[1;36mKALKULATOR MODAL (Martingale)\033[0m\n";
+    echo "Hitung total modal yang diperlukan untuk bertahan sampai\n";
+    echo "batas lose maksimal.\n\n";
+    $jawabNominal = tanya("Taruhan awal [Enter = $nominal]: ", (string)$nominal);
+    $nom = (int)$jawabNominal;
+    if ($nom <= 0) $nom = (int)$nominal;
+    $jawabMult = tanya("Pengali Martingale, misal 1 (tetap) / 1.5 / 2 / 2.5 [Enter = 2]: ", '2');
+    $mult = (float)str_replace(',', '.', $jawabMult);
+    if ($mult < 1) $mult = 2.0;
+    if ($mult > 5) { $mult = 5.0; echo "Pengali dibatasi maksimal 5 demi keamanan.\n"; }
+    $jawabMax = tanya("Batas lose maksimal (level) [Enter = 7]: ", '7');
+    $maks = (int)$jawabMax;
+    if ($maks < 1) $maks = 7;
+    // Tanpa cap: batas lose boleh berapa pun (sesuai permintaan).
+
+    echo "\n";
+    echo "Taruhan awal : $nom\n";
+    echo "Pengali      : " . sprintf('%g', $mult) . "\n";
+    echo "Batas lose   : $maks level\n";
+    echo "\n";
+    echo "Progresi taruhan:\n";
+    $total = 0.0;
+    for ($i = 0; $i < $maks; $i++) {
+        $t = round($nom * pow($mult, $i));
+        $total += $t;
+        $level = $i + 1;
+        echo "  Level $level (kalah {$i}x): " . number_format($t, 0, '.', '') . "  (total: " . number_format($total, 0, '.', '') . ")\n";
+    }
+    echo "\n";
+    echo "\033[1;33mModal yang diperlukan: " . number_format($total, 0, '.', '') . "\033[0m\n";
+    echo "Artinya: siapkan " . number_format($total, 0, '.', '') . " supaya bisa bertahan $maks kalah\n";
+    echo "beruntun (setelah itu taruhan balik ke nominal awal).\n";
+    echo "\n";
+    tanya("Tekan Enter untuk kembali... ", '');
+}
+
 // Pilihan hanya berlaku untuk jalan bot kali ini; config.json tidak diubah.
 // Tiap menu punya "0. Kembali" untuk balik ke menu sebelumnya
 // (dari PILIH GAME, 0 = keluar bot).
@@ -764,9 +832,16 @@ while (true) {
         echo "  3. Dice\n";
         echo "  4. Dragon Tiger\n";
         echo "  5. 5D Lotre\n";
-        $pilihGame = tanya("Pilih game [0/1/2/3/4/5]: ", '1');
+        echo "  6. HiLo\n";
+        echo "  7. Kalkulator Modal\n";
+        $pilihGame = tanya("Pilih game [0/1/2/3/4/5/6/7]: ", '1');
         if ($pilihGame === '0') { echo "Bot berhenti.\n"; exit(0); }
-        $daftarGame = ['1' => 'wingo', '2' => 'x50', '3' => 'dice', '4' => 'dt', '5' => '5d'];
+        if ($pilihGame === '7') {
+            kalkulatorModal();
+            tampilBanner();
+            continue;
+        }
+        $daftarGame = ['1' => 'wingo', '2' => 'x50', '3' => 'dice', '4' => 'dt', '5' => '5d', '6' => 'hilo'];
         $game = $daftarGame[$pilihGame] ?? 'wingo';
         if ($game === 'wingo') {
             $apiBase = $apiWingo;
@@ -798,7 +873,7 @@ while (true) {
         echo "\033[1;36mPILIH PASAR 5D:\033[0m\n";
         echo "  0. Kembali (pilih durasi)\n";
         echo "  1. SUM (High/Low/Odd/Even dari jumlah 5 angka)\n";
-        echo "  2. Posisi A-E bergiliran (High/Low selang-seling)\n";
+        echo "  2. Posisi A-E bergiliran (tiap posisi High lalu Low)\n";
         $pilihPasar = tanya("Pilih pasar [0/1/2, Enter = 1]: ", '1');
         if ($pilihPasar === '0') { tampilBanner(); $langkah = 'durasi'; continue; }
         $pasar5d = $pilihPasar === '2' ? 'posisi' : 'sum';
@@ -849,6 +924,7 @@ $martingale = false;
 $martingaleMax = 7;
 $martingaleMult = 2.0;
 $targetProfit = 0;
+$batasSaldoBawah = 0.0; // 0 = tidak ada batas (stop-loss mati)
 if ($mode === 'auto_bet') {
     $jawabNominal = tanya("Nominal taruhan per ronde ($satuan) [Enter = $nominal]: ", (string)$nominal);
     $nominalBaru = (int)$jawabNominal;
@@ -863,7 +939,7 @@ if ($mode === 'auto_bet') {
     $jawabMax = tanya("Batas maksimal lipat ganda, misal 7 [Enter = 7]: ", '7');
     $maxBaru = (int)$jawabMax;
     if ($maxBaru >= 2) $martingaleMax = $maxBaru;
-    if ($martingaleMax > 10) { $martingaleMax = 10; echo "Batas maksimal dibatasi 10 level demi keamanan.\n"; }
+    // Tanpa cap: batas level boleh berapa pun (sesuai permintaan).
     $prog = [];
     for ($i = 0; $i < $martingaleMax; $i++) $prog[] = (int)round($nominal * pow($martingaleMult, $i));
     echo "Progresi taruhan: " . implode(' -> ', $prog) . " -> kembali ke $nominal\n";
@@ -875,13 +951,20 @@ if ($mode === 'auto_bet') {
     $jawabTarget = tanya("Target profit ($satuan, Enter = tanpa target): ", '0');
     $targetBaru = (float)str_replace(',', '.', $jawabTarget);
     if ($targetBaru > 0) $targetProfit = $targetBaru;
+    // Batas saldo bawah (stop-loss): bot berhenti kalau saldo
+    // (diamond + gold) sudah di bawah batas ini, dicek sebelum
+    // taruhan dikirim. Enter = tidak ada batas.
+    $jawabBatasBawah = tanya("Berhenti jika saldo di bawah ($satuan, Enter = tidak ada batas): ", '0');
+    $batasBawahBaru = (float)str_replace(',', '.', $jawabBatasBawah);
+    if ($batasBawahBaru > 0) $batasSaldoBawah = $batasBawahBaru;
     tampilBanner(); // bersihkan pilihan nominal/Martingale/target yang sudah dipilih
 }
-$namaGame = ['wingo' => 'WinGo', 'x50' => 'X50', 'dice' => 'Dice', 'dt' => 'Dragon Tiger', '5d' => '5D Lotre'][$game];
+$namaGame = ['wingo' => 'WinGo', 'x50' => 'X50', 'dice' => 'Dice', 'dt' => 'Dragon Tiger', '5d' => '5D Lotre', 'hilo' => 'HiLo'][$game];
 $teksPasar = ($game === '5d') ? ' | Pasar: ' . (($pasar5d ?? 'sum') === 'posisi' ? 'Posisi A-E' : 'SUM') : '';
 echo "\nGame: $namaGame$teksPasar | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
 if ($mode === 'auto_bet' && $martingale) echo " | Martingale: AKTIF (x" . sprintf('%g', $martingaleMult) . ", maks {$martingaleMax} level)";
 if ($mode === 'auto_bet' && $targetProfit > 0) echo " | Target profit: $targetProfit $satuan";
+if ($mode === 'auto_bet' && $batasSaldoBawah > 0) echo " | Berhenti jika saldo < $batasSaldoBawah $satuan";
 echo "\n";
 echo "Berhenti: Ctrl+C\n\n";
 
@@ -998,6 +1081,22 @@ function tampilSaldoTarget(bool $cetak = true): bool
     }
     if ($mode === 'auto_bet' && $targetProfit > 0 && $perubahan >= $targetProfit) {
         echo "\033[1;32mTARGET PROFIT TERCAPAI! Saldo: " . number_format($saldoSkrg, 2, '.', '') . " | Modal: " . number_format($modalAwal, 2, '.', '') . " | Profit: $tanda" . number_format($perubahan, 2, '.', '') . ". Bot berhenti.\033[0m\n";
+        return true;
+    }
+    return false;
+}
+
+// Batas saldo bawah (stop-loss): true kalau saldo (diamond + gold)
+// sudah di bawah batas yang dipilih user — bot harus berhenti
+// SEBELUM taruhan dikirim. 0 = tidak ada batas. Dicek tiap periode
+// setelah saldo diperbarui, sebelum taruhan ditempatkan.
+function saldoDiBawahBatas(): bool
+{
+    global $mode, $batasSaldoBawah;
+    if ($mode !== 'auto_bet' || $batasSaldoBawah <= 0) return false;
+    $saldoSkrg = saldoTersedia();
+    if ($saldoSkrg < $batasSaldoBawah) {
+        echo "\033[1;31mSALDO DI BAWAH BATAS! Saldo: " . number_format($saldoSkrg, 2, '.', '') . " | Batas bawah: " . number_format($batasSaldoBawah, 2, '.', '') . ". Bot berhenti.\033[0m\n";
         return true;
     }
     return false;
@@ -1494,11 +1593,11 @@ function sum5d(?string $nama): ?int
     return array_sum($angka);
 }
 
-// Satu prediksi biner 5D SUM dari riwayat (terbaru dulu):
-// $h berisi 'H'/'L' (High/Low) ATAU 'O'/'E' (Odd/Even).
+// Satu prediksi biner dari riwayat (terbaru dulu):
+// $h berisi dua simbol (misal 'H'/'L', 'O'/'E', 'R'/'B', 'N'/'F').
 // Mengembalikan ['pilih' => sisi yang dipilih, 'skor' => kekuatan
-// sinyal] — skor dipakai membandingkan market High/Low vs Odd/Even.
-function prediksiBiner5d(array $h, string $s): array
+// sinyal] — skor dipakai membandingkan dua market biner.
+function prediksiBiner(array $h, string $s): array
 {
     $st = 1;
     for ($i = 1; $i < count($h); $i++) {
@@ -1586,8 +1685,8 @@ function prediksi5d(array $list, string $strategy): string
         $hl[] = $s >= 23 ? 'H' : 'L';
         $oe[] = ($s % 2 === 1) ? 'O' : 'E';
     }
-    $a = prediksiBiner5d($hl, $strategy);
-    $b = prediksiBiner5d($oe, $strategy);
+    $a = prediksiBiner($hl, $strategy);
+    $b = prediksiBiner($oe, $strategy);
     $pilih = ($b['skor'] > $a['skor']) ? $b : $a;
     $peta = ['H' => '13', 'L' => '12', 'O' => '11', 'E' => '10'];
     return $peta[$pilih['pilih']] ?? $acak[mt_rand(0, 3)];
@@ -1597,6 +1696,58 @@ function prediksi5d(array $list, string $strategy): string
 function nama5d(string $pilih): string
 {
     return ['13' => 'HIGH', '12' => 'LOW', '11' => 'ODD', '10' => 'EVEN'][$pilih] ?? $pilih;
+}
+
+// Parse satu kartu HiLo ("hearts-4", "spades-Q", "JOKER") menjadi
+// ['warna' => 'R'/'B'/'J', 'rank' => '2'..'9'/'J'/'Q'/'K'/'A'/'JOKER'].
+// Warna: hearts/diamonds = merah, spades/clubs = hitam.
+// Mengembalikan null kalau format tidak dikenal.
+function kartuHilo(?string $nama): ?array
+{
+    if ($nama === null) return null;
+    $n = trim($nama);
+    if (strtoupper($n) === 'JOKER') return ['warna' => 'J', 'rank' => 'JOKER'];
+    $bagi = explode('-', $n);
+    if (count($bagi) !== 2) return null;
+    $suit = strtolower(trim($bagi[0]));
+    $rank = strtoupper(trim($bagi[1]));
+    if ($suit === 'hearts' || $suit === 'diamonds') $warna = 'R';
+    elseif ($suit === 'spades' || $suit === 'clubs') $warna = 'B';
+    else return null;
+    if (!in_array($rank, ['2', '3', '4', '5', '6', '7', '8', '9', 'J', 'Q', 'K', 'A'], true)) return null;
+    return ['warna' => $warna, 'rank' => $rank];
+}
+
+// Prediksi HiLo dari riwayat hasil terakhir (list kartu terbaru dulu).
+// Pilihan taruhan hanya Warna (RED/BLACK 2x) dan J,Q,K,A (3x) —
+// 2~9 dihapus v2.4.5 atas permintaan user. Dua market biner —
+// Warna (RED/BLACK) dan Kelompok angka (2~9 vs J,Q,K,A) — strategi
+// yang sama dipakai di keduanya. J,Q,K,A hanya dipilih kalau
+// sinyal kelompok angka lebih kuat dari sinyal warna DAN mengarah
+// ke J,Q,K,A; selain itu pilihan warna yang dipakai. Joker
+// dilewati (bukan keduanya).
+// Mengembalikan kunci taruhan: 'red' / 'black' / 'face'.
+function prediksiHilo(array $list, string $strategy): string
+{
+    $acak = ['red', 'black', 'face'];
+    $warna = [];
+    $angka = [];
+    foreach ($list as $item) {
+        $k = kartuHilo((string)($item['resultBoxStuffName'] ?? $item['betNumber'] ?? $item['result'] ?? ''));
+        if ($k === null || $k['warna'] === 'J') continue;
+        $warna[] = $k['warna'];
+        $angka[] = in_array($k['rank'], ['J', 'Q', 'K', 'A'], true) ? 'F' : 'N';
+    }
+    if (count($warna) === 0) return $acak[mt_rand(0, 2)];
+    if ($strategy === 'random') return $acak[mt_rand(0, 2)];
+    $a = prediksiBiner($warna, $strategy);
+    $b = prediksiBiner($angka, $strategy);
+    // J,Q,K,A hanya kalau sinyal kelompok angka menang dan
+    // mengarah ke J,Q,K,A; selain itu warna (RED/BLACK).
+    if ($b['skor'] > $a['skor'] && $b['pilih'] === 'F') {
+        return 'face';
+    }
+    return $a['pilih'] === 'R' ? 'red' : 'black';
 }
 
 // Warna bola WinGo dari angkanya: 0/5 ungu, genap merah, ganjil hijau.
@@ -1616,7 +1767,7 @@ function warnaBola(int $angka): string
 // tetap berjalan sampai taruhan mencapai minimum dan betulan terkirim.
 function kirimTaruhan(string $game, int $roundId, string $period, string $pilih, int $taruhan): string
 {
-    global $minBet, $type, $type5d, $warnaTaruhan, $lastHttp, $tab5d;
+    global $minBet, $type, $type5d, $warnaTaruhan, $lastHttp, $tab5d, $hiloTaruhan;
     if ($taruhan < $minBet) {
         return 'virtual';
     }
@@ -1661,6 +1812,19 @@ function kirimTaruhan(string $game, int $roundId, string $period, string $pilih,
         $namaOpsi = ['13' => 'HIGH', '12' => 'LOW', '11' => 'ODD', '10' => 'EVEN'][$pilih] ?? $pilih;
         $label = $tab === 5 ? $namaOpsi : (['A', 'B', 'C', 'D', 'E'][$tab] ?? '') . ' ' . $namaOpsi;
         $satuan = 'koin';
+    } elseif ($game === 'hilo') {
+        // HiLo (gameId 127): taruhan pakai betStuffInBoxId dari
+        // /multi/roulette/127/stuff (seperti X50). balanceType gold
+        // (server ambil diamond dulu, gold menutupi kekurangan).
+        $bet = api('POST', '/multi/hilo/127/bet', [
+            'roundId' => $roundId,
+            'balanceType' => 'gold',
+            'period' => $period,
+            'gameId' => 127,
+            'bets' => [['betAmount' => $taruhan, 'betStuffInBoxId' => $hiloTaruhan[$pilih]['id'], 'stuffName' => $hiloTaruhan[$pilih]['nama']]],
+        ]);
+        $label = ['red' => 'RED', 'black' => 'BLACK', 'face' => 'J,Q,K,A'][$pilih] ?? $pilih;
+        $satuan = 'diamond';
     } else { // dt
         $bet = api('POST', '/multi/td/134/bet', [
             'roundId' => $roundId,
@@ -1745,6 +1909,9 @@ echo "Modal awal: " . number_format($modalAwal, 2, '.', '') . " (Diamond: $saldo
 if ($targetProfit > 0) {
     echo "Target profit: $targetProfit $satuan (bot berhenti kalau tercapai)\n";
 }
+if ($batasSaldoBawah > 0) {
+    echo "Berhenti jika saldo di bawah: $batasSaldoBawah $satuan (bot berhenti sebelum taruhan)\n";
+}
 
 // Daftar warna X50 dari server (id + odds). Kalau gagal, pakai
 // daftar dari tangkapan 9 Des 2026 sebagai cadangan.
@@ -1756,6 +1923,14 @@ $warnaTaruhan = [
 ];
 $faceOdds = [];
 $dtOdds = ['0' => 2.0, '1' => 2.0, '2' => 9.0];
+// Daftar taruhan HiLo dari server (id + odds + nama asli). Kalau
+// gagal, pakai odds dari aturan main di situs sebagai cadangan —
+// tapi taruhan BUTUH id dari stuff, jadi tanpa id bot tidak bisa bet.
+$hiloTaruhan = [
+    'red' => ['id' => 0, 'odds' => 2.0, 'nama' => 'RED'],
+    'black' => ['id' => 0, 'odds' => 2.0, 'nama' => 'BLACK'],
+    'face' => ['id' => 0, 'odds' => 3.0, 'nama' => 'J,Q,K,A'],
+];
 if ($game === 'x50') {
     $stuff = api('GET', '/multi/roulette/129/stuff');
     $daftarStuff = null;
@@ -1826,6 +2001,46 @@ if ($game === 'x50') {
     $daftar = [];
     foreach (['0' => 'DRAGON', '1' => 'TIGER', '2' => 'TIE'] as $k => $nm) $daftar[] = "$nm {$dtOdds[$k]}x";
     echo "Pilihan taruhan dari server: " . implode(', ', $daftar) . "\n";
+} elseif ($game === 'hilo') {
+    $stuff = api('GET', '/multi/roulette/127/stuff');
+    $daftarStuff = null;
+    if (is_array($stuff)) {
+        $daftarStuff = $stuff;
+        if (isset($stuff['data']) && is_array($stuff['data'])) $daftarStuff = $stuff['data'];
+    }
+    if (is_array($daftarStuff)) {
+        foreach ($daftarStuff as $s) {
+            if (!is_array($s)) continue;
+            $nm = strtolower(str_replace(' ', '', (string)($s['stuffName'] ?? $s['betSymbol'] ?? '')));
+            $kunci = '';
+            if ($nm === 'red') $kunci = 'red';
+            elseif ($nm === 'black') $kunci = 'black';
+            elseif ($nm === 'j,q,k,a' || $nm === 'jqka') $kunci = 'face';
+            if ($kunci === '') continue;
+            $hiloTaruhan[$kunci] = [
+                'id' => (int)$s['id'],
+                'odds' => (float)($s['odds'] ?? $hiloTaruhan[$kunci]['odds']),
+                'nama' => (string)($s['stuffName'] ?? $hiloTaruhan[$kunci]['nama']),
+            ];
+        }
+    }
+    $daftar = [];
+    foreach (['red' => 'RED', 'black' => 'BLACK', 'face' => 'J,Q,K,A'] as $k => $nm) {
+        $daftar[] = "$nm {$hiloTaruhan[$k]['odds']}x";
+    }
+    echo "Pilihan taruhan dari server: " . implode(', ', $daftar) . "\n";
+    if ($mode === 'auto_bet') {
+        // Taruhan butuh id dari stuff; kalau tidak ketemu, berhenti
+        // supaya tidak bertaruh buta. Kirim daftar stuff ke Muse.
+        $kurang = [];
+        foreach (['red', 'black', 'face'] as $k) {
+            if ($hiloTaruhan[$k]['id'] <= 0) $kurang[] = $k;
+        }
+        if (count($kurang) > 0) {
+            echo "ID taruhan HiLo tidak ditemukan di server (" . implode(', ', $kurang) . "). Bot berhenti — kirim daftar stuff ke Muse.\n";
+            exit(1);
+        }
+    }
 }
 echo ($mode === 'predict_only' ? "Mode prediksi saja, saldo tidak dicek. Bot mulai... (Ctrl+C untuk berhenti)\n\n" : "Saldo cukup. Bot mulai... (Ctrl+C untuk berhenti)\n\n");
 echo "Strategi: $strategy | Mode: $mode\n";
@@ -1915,6 +2130,7 @@ function jalankanWingo(): void
                 $saldo = (float)($infoBaru['diamond'] ?? $infoBaru['data']['diamond'] ?? $saldo);
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
+            if (saldoDiBawahBatas()) break; // stop-loss: saldo di bawah batas user
             if (saldoTersedia() < $taruhan) {
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
@@ -2116,6 +2332,7 @@ function jalankanX50(): void
                 $saldo = (float)($infoBaru['diamond'] ?? $infoBaru['data']['diamond'] ?? $saldo);
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
+            if (saldoDiBawahBatas()) break; // stop-loss: saldo di bawah batas user
             if (saldoTersedia() < $taruhan) {
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
@@ -2343,6 +2560,7 @@ function jalankanDice(): void
                 $saldo = (float)($infoBaru['diamond'] ?? $infoBaru['data']['diamond'] ?? $saldo);
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
+            if (saldoDiBawahBatas()) break; // stop-loss: saldo di bawah batas user
             if (saldoTersedia() < $taruhan) {
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
@@ -2570,6 +2788,7 @@ function jalankanDt(): void
                 $saldo = (float)($infoBaru['diamond'] ?? $infoBaru['data']['diamond'] ?? $saldo);
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
+            if (saldoDiBawahBatas()) break; // stop-loss: saldo di bawah batas user
             if (saldoTersedia() < $taruhan) {
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
@@ -2720,9 +2939,10 @@ function jalankan5d(): void
     // (situs membaliknya jadi terbaru dulu) — jadi hasil baru
     // muncul di belakang. Asumsi awal 'lama-dulu'.
     $urutanTotal = 'lama-dulu';
-    // Posisi A-E bergiliran: tiap ronde pindah ke posisi berikut
-    // dan High/Low selang-seling — A High, B Low, C High, D Low,
-    // E High, lalu A Low, B High, dan seterusnya.
+    // Posisi A-E bergiliran: tiap posisi dipertaruhkan 2 ronde
+    // (High lalu Low) sebelum pindah ke posisi berikut — A High,
+    // A Low, B High, B Low, C High, C Low, D High, D Low, E High,
+    // E Low, lalu kembali ke A High, dan seterusnya.
     $posisiHuruf = ['A', 'B', 'C', 'D', 'E'];
     $rondePosisi = 0;
 
@@ -2753,9 +2973,10 @@ function jalankan5d(): void
 
         // 1. PILIH TARUHAN ronde ini.
         // SUM: prediksi dari riwayat hasil terakhir (GET /total).
-        // Posisi A-E: giliran tetap (A High, B Low, C High, D Low,
-        // E High, lalu A Low, B High, dan seterusnya) — tidak pakai
-        // riwayat, posisi dan High/Low maju tiap ronde.
+        // Posisi A-E: giliran tetap (A High, A Low, B High, B Low,
+        // C High, C Low, D High, D Low, E High, E Low, lalu kembali
+        // ke A High) — tidak pakai riwayat, posisi dan High/Low
+        // maju tiap ronde (posisi bertahan 2 ronde).
         // stuffNames di /total 5D urutannya terlama dulu — dibalik
         // dulu supaya terbaru dulu, lalu ambil 20 terbaru.
         $histTotal = api('GET', "/multi/5d/$type5d/total");
@@ -2767,7 +2988,10 @@ function jalankan5d(): void
         // hasil baru nanti (daftar bergeser satu saat ronde selesai).
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
         if ($pasar5d === 'posisi') {
-            $posisiIdx = $rondePosisi % 5;
+            // Posisi bertahan 2 ronde (High lalu Low): bagi counter
+            // dengan 2 sebelum modulo 5. High/Low tetap selang-seling
+            // tiap ronde (genap High, ganjil Low).
+            $posisiIdx = ((int)($rondePosisi / 2)) % 5;
             $tinggi = ($rondePosisi % 2 === 0); // High, Low, High, Low, ...
             $rondePosisi++;
             $tab5d = $posisiIdx; // tab 0-4 = A-E
@@ -2819,6 +3043,7 @@ function jalankan5d(): void
                 $saldo = (float)($infoBaru['diamond'] ?? $infoBaru['data']['diamond'] ?? $saldo);
                 $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
             }
+            if (saldoDiBawahBatas()) break; // stop-loss: saldo di bawah batas user
             if (saldoTersedia() < $taruhan) {
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
@@ -2964,6 +3189,249 @@ function jalankan5d(): void
     }
 }
 
+// ---------- LOOP HILO ----------
+// Format tampilan per periode:
+//   PERIODE : 121121685
+//   PREDIKSI: RED (2x)
+//
+//   06:54   (timer hitung mundur saja, update tiap detik)
+//   RESULT  : hearts-4 (RED, 2~9)  WINN
+//
+//   [ W:0 | L:1 | Total:1 | WR:0.0% | WS:0/0 | LS:1/1 ]
+// Joker ("JOKER") bukan RED/BLACK/J,Q,K,A — semua taruhan kalah.
+function jalankanHilo(): void
+{
+    global $mode, $strategy, $nominal, $martingale, $martingaleMax, $martingaleMult, $lastHttp, $saldo, $saldoGold, $minBet, $hiloTaruhan;
+    $skorBenar = 0;
+    $skorTotal = 0;
+    $winStreak = 0;
+    $loseStreak = 0;
+    $maxWinStreak = 0;
+    $maxLoseStreak = 0;
+    $lastPeriod = '';
+    // Daftar stuffNames di /total HiLo urutannya TERBARU dulu
+    // (Last 100 Rolls di situs mengambil 100 pertama) — jadi hasil
+    // baru muncul di depan. Asumsi awal 'baru-dulu'.
+    $urutanTotal = 'baru-dulu';
+
+    while (true) {
+        $round = api('GET', '/multi/roulette/127/curRound');
+        if ($round === null || !isset($round['period'])) {
+            if ($lastHttp === 401 || tokenBermasalah($round)) tokenMati();
+            echo "curRound gagal, coba lagi 5 detik...\n";
+            sleep(5);
+            continue;
+        }
+        $period = (string)$round['period'];
+        $roundId = (int)($round['id'] ?? 0);
+        // Jangan proses periode yang sama dua kali.
+        if ($period === $lastPeriod) {
+            sleep(2);
+            continue;
+        }
+        // endTime dalam milidetik -> detik.
+        $endTs = isset($round['endTime']) ? (int)((int)$round['endTime'] / 1000) : false;
+        // Batas tunggu hasil: durasi ronde + 30 detik.
+        $batasTunggu = 60;
+        if ($endTs !== false && isset($round['startTime'])) {
+            $durasi = (int)((int)$round['endTime'] / 1000) - (int)((int)$round['startTime'] / 1000);
+            if ($durasi > 0) $batasTunggu = max(60, $durasi + 30);
+        }
+
+        // 1. PREDIKSI dari riwayat hasil terakhir (GET /total).
+        // stuffNames terbaru dulu — ambil 20 terbaru.
+        $pilihAcak = ['red', 'black', 'face'];
+        $pilih = $pilihAcak[mt_rand(0, 2)];
+        $histTotal = api('GET', '/multi/roulette/127/total');
+        if (tokenBermasalah($histTotal)) {
+            tokenMati();
+            $histTotal = api('GET', '/multi/roulette/127/total');
+        }
+        $namaRiwayat = [];
+        if ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) {
+            $namaRiwayat = array_slice($histTotal['stuffNames'], 0, 20);
+        }
+        if (count($namaRiwayat) > 0) {
+            $itemsRiwayat = [];
+            foreach ($namaRiwayat as $nm) $itemsRiwayat[] = ['resultBoxStuffName' => $nm];
+            $pilih = prediksiHilo($itemsRiwayat, $strategy);
+        }
+        // Simpan daftar total saat ronde ini dimulai, untuk mendeteksi
+        // hasil baru nanti (daftar bergeser satu saat ronde selesai).
+        $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
+        $namaPilih = ['red' => 'RED', 'black' => 'BLACK', 'face' => 'J,Q,K,A'][$pilih] ?? $pilih;
+        $oddsPilih = $hiloTaruhan[$pilih]['odds'] ?? 2.0;
+        $predEn = $namaPilih;
+        gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
+        echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
+        echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn (" . sprintf('%g', $oddsPilih) . "x)\033[0m\n";
+        echo "\n";
+
+        $betStatus = '';
+        if ($mode === 'predict_only') {
+            echo "(predict_only)\n";
+        } else {
+            // 2. AUTO BET sesuai prediksi (saldo diamond + gold).
+            // Martingale: taruhan = nominal x pengali^(kalah beruntun),
+            // dibatasi martingaleMax level, setelah itu balik ke nominal awal.
+            // Pilihan hanya RED/BLACK (2x) dan J,Q,K,A (3x) — 2~9
+            // dihapus v2.4.5 — jadi progresi pengali biasa sudah
+            // menutup kerugian (menang J,Q,K,A profitnya besar,
+            // misal rugi 7000, taruhan 8000 menang = +9000).
+            $taruhan = $nominal;
+            $mgLevel = 0;
+            if ($martingale) {
+                $mgLevel = $loseStreak % $martingaleMax;
+                $taruhan = (int)round($nominal * pow($martingaleMult, $mgLevel));
+            }
+            // Saldo dicek ulang tiap periode karena taruhan bisa membesar.
+            // Server mengambil diamond dulu, kekurangannya dari gold
+            // (sama seperti web) — jadi yang dicek diamond + gold.
+            $infoBaru = api('GET', '/user/info');
+            if ($lastHttp === 401 || ($infoBaru !== null && !infoAkunValid($infoBaru))) {
+                tokenMati();
+                $infoBaru = api('GET', '/user/info');
+            }
+            if ($infoBaru !== null) {
+                $saldo = (float)($infoBaru['diamond'] ?? $infoBaru['data']['diamond'] ?? $saldo);
+                $saldoGold = (float)($infoBaru['gold'] ?? $infoBaru['data']['gold'] ?? $saldoGold);
+            }
+            if (saldoDiBawahBatas()) break; // stop-loss: saldo di bawah batas user
+            if (saldoTersedia() < $taruhan) {
+                echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
+                break;
+            }
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predEn " . sprintf('%g', $oddsPilih) . "x)\n";
+            $betStatus = kirimTaruhan('hilo', $roundId, $period, $pilih, $taruhan);
+            tampilSaldoTarget(); // SALDO di samping TARUHAN
+        }
+
+        // Timer hitung mundur saja (tanpa teks) + tunggu hasil.
+        // Hasil dicari di /total: daftar stuffNames bergeser satu saat
+        // ronde selesai. Hasil baru HANYA dicari setelah timer habis,
+        // supaya hasil ronde sebelumnya yang telat muncul tidak dikira
+        // hasil ronde ini.
+        $hasil = null;
+        for ($i = 0; $i < $batasTunggu; $i++) {
+            $sisa = ($endTs !== false) ? $endTs - time() : null;
+            if ($sisa !== null && $sisa > 0) {
+                echo "\r" . sprintf('%02d:%02d', (int)($sisa / 60), $sisa % 60) . '   ';
+            } else {
+                echo "\r00:00   ";
+            }
+            if (function_exists('flush')) flush();
+            sleep(1);
+            if ($sisa !== null && $sisa > 0) continue;
+            $tot = api('GET', '/multi/roulette/127/total');
+            if ($tot === null) {
+                if ($lastHttp === 401) tokenMati();
+                continue;
+            }
+            if (tokenBermasalah($tot)) {
+                tokenMati();
+                continue;
+            }
+            if (!isset($tot['stuffNames']) || !is_array($tot['stuffNames'])) continue;
+            $baru = $tot['stuffNames'];
+            if (!is_array($totalAwal) || count($baru) === 0) continue;
+            if ($baru === $totalAwal) continue; // belum ada hasil baru
+            // Tentukan hasil baru + arah daftar dari pergeserannya.
+            $n = count($baru);
+            $m = count($totalAwal);
+            if ($n >= 2 && $m >= 2 && $baru[1] === $totalAwal[0]) {
+                // Terbaru dulu: hasil baru di depan.
+                $urutanTotal = 'baru-dulu';
+                $namaHasil = (string)$baru[0];
+            } elseif ($n >= 2 && $m >= 2 && $baru[0] === $totalAwal[1]) {
+                // Terlama dulu: hasil baru di belakang.
+                $urutanTotal = 'lama-dulu';
+                $namaHasil = (string)$baru[$n - 1];
+            } elseif ($urutanTotal === 'lama-dulu') {
+                $namaHasil = (string)$baru[$n - 1];
+            } else {
+                $namaHasil = (string)$baru[0];
+            }
+            $hasil = ['resultBoxStuffName' => $namaHasil];
+            $totalAwal = $baru;
+            break;
+        }
+        echo "\n";
+        if ($hasil === null) {
+            echo "Hasil $period belum muncul setelah $batasTunggu detik, lanjut.\n";
+            $lastPeriod = $period;
+            continue;
+        }
+        $namaHasil = (string)($hasil['resultBoxStuffName'] ?? $hasil['betNumber'] ?? '');
+        $kartu = kartuHilo($namaHasil);
+        if ($kartu === null) {
+            echo "Hasil $period: $namaHasil (format tidak dikenal — kirim contoh ini ke Muse supaya parser diperbaiki), lanjut tanpa skor.\n";
+            $lastPeriod = $period;
+            continue;
+        }
+        if ($kartu['warna'] === 'J') {
+            $namaHasilTampil = "$namaHasil (JOKER)";
+            $menang = false; // Joker bukan RED/BLACK/J,Q,K,A
+        } else {
+            $warnaHasil = $kartu['warna'] === 'R' ? 'RED' : 'BLACK';
+            $kelompokHasil = in_array($kartu['rank'], ['J', 'Q', 'K', 'A'], true) ? 'J,Q,K,A' : '2~9';
+            $namaHasilTampil = "$namaHasil ($warnaHasil, $kelompokHasil)";
+            $menang = false;
+            if ($pilih === 'red') $menang = $kartu['warna'] === 'R';
+            elseif ($pilih === 'black') $menang = $kartu['warna'] === 'B';
+            elseif ($pilih === 'face') $menang = $kelompokHasil === 'J,Q,K,A';
+        }
+
+        // Nilai prediksi: WINN / LOSS + statistik W/L/Total/WR/WS/LS.
+        // WS/LS menampilkan rekor beruntun TERBANYAK (tidak di-reset).
+        $skorTotal++;
+        if ($menang) {
+            $skorBenar++;
+            $winStreak++;
+            $loseStreak = 0;
+            if ($winStreak > $maxWinStreak) $maxWinStreak = $winStreak;
+            $winlose = 'WINN';
+        } else {
+            $winStreak = 0;
+            $loseStreak++;
+            if ($loseStreak > $maxLoseStreak) $maxLoseStreak = $loseStreak;
+            $winlose = 'LOSS';
+        }
+        $kalah = $skorTotal - $skorBenar;
+        $wr = $skorTotal > 0 ? ($skorBenar / $skorTotal * 100) : 0;
+        $bgHasil = $winlose === 'WINN' ? "\033[42m" : "\033[41m";
+        echo "\033[1;37mRESULT  \033[0m: $namaHasilTampil  {$bgHasil} $winlose \033[0m\n";
+        echo "\n";
+        echo "[ \033[32mW:$skorBenar\033[0m | \033[31mL:$kalah\033[0m | Total:$skorTotal | WR:" . ($wr >= 50 ? "\033[32m" : "\033[31m") . number_format($wr, 1) . "%\033[0m | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
+
+        if ($betStatus === 'terkirim') {
+            // Ambil riwayat taruhan saya untuk menampilkan hasil taruhan.
+            $mine = api('GET', '/multi/hilo/127/order?page=1&count=10');
+            if ($mine !== null && isset($mine['items']) && is_array($mine['items'])) {
+                foreach ($mine['items'] as $o) {
+                    if ((string)($o['period'] ?? '') !== $period) continue;
+                    $win = (float)($o['betWinAmount'] ?? 0);
+                    $ket = $win > 0 ? 'MENANG' : 'KALAH';
+                    echo "Taruhan: $ket, menang: $win diamond\n";
+                    break;
+                }
+            }
+            // Saldo terbaru setelah periode ini (diamond + gold).
+            $info2 = api('GET', '/user/info');
+            if ($info2 !== null) {
+                $saldo2 = (float)($info2['diamond'] ?? $info2['data']['diamond'] ?? $saldo);
+                $saldoGold2 = (float)($info2['gold'] ?? $info2['data']['gold'] ?? $saldoGold);
+                echo "Diamond: " . number_format($saldo2, 2, '.', '') . " | Gold: " . number_format($saldoGold2, 2, '.', '') . "\n";
+                $saldo = $saldo2;
+                $saldoGold = $saldoGold2;
+            }
+        }
+        $capaiTarget = tampilSaldoTarget($mode === 'predict_only'); // auto_bet: SALDO sudah di TARUHAN
+        echo "\n";
+        $lastPeriod = $period;
+        if ($capaiTarget) break;
+    }
+}
+
 // ---------- JALANKAN GAME YANG DIPILIH ----------
 // Layar bersih untuk ronde-ronde berikutnya: logo di atas,
 // satu baris ringkasan sesi di bawahnya.
@@ -2979,6 +3447,8 @@ if ($game === 'wingo') {
     jalankanDice();
 } elseif ($game === 'dt') {
     jalankanDt();
+} elseif ($game === 'hilo') {
+    jalankanHilo();
 } else {
     jalankan5d();
 }
