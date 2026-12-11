@@ -144,7 +144,7 @@ date_default_timezone_set('Asia/Jakarta');
 //   URL_UPDATE  -> didihub-jwt.php (file bot terbaru)
 //   URL_LISENSI -> lisensi.json (daftar kunci + masa aktif)
 // Perintah update di Termux temanmu: php didihub-jwt.php update
-$VERSI_BOT = '2.4.5';
+$VERSI_BOT = '2.5.6';
 define('URL_VERSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/versi.json');
 define('URL_UPDATE', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/didihub-jwt.php');
 define('URL_LISENSI', 'https://raw.githubusercontent.com/gawir31/bot-didihub/main/lisensi.json');
@@ -209,6 +209,27 @@ $type      = (int)($cfg['type'] ?? 3); // WinGo: 3 = 30 detik, 2 = 1 menit, 1 = 
 if (!in_array($strategy, ['reversal', 'trend', 'follow', 'adaptive', 'random'], true)) $strategy = 'adaptive';
 if (!in_array($mode, ['auto_bet', 'predict_only'], true)) $mode = 'predict_only';
 if (!in_array($type, [1, 2, 3], true)) $type = 3;
+
+// List pola WL untuk Auto Follow WL + Auto Reverse (baru v2.5.0).
+// Disimpan di config.json supaya tidak hilang saat bot ditutup;
+// dikelola dari menu 8 (Kelola List Pola WL).
+$listFollowWl = (isset($cfg['list_follow_wl']) && is_array($cfg['list_follow_wl'])) ? $cfg['list_follow_wl'] : [];
+$listReverseWl = (isset($cfg['list_reverse_wl']) && is_array($cfg['list_reverse_wl'])) ? $cfg['list_reverse_wl'] : [];
+// List pola bawaan (baru v2.5.5): diisi sekali kalau config.json
+// belum punya list-nya sama sekali, lalu disimpan. Kalau user
+// menghapus semua pola di menu 8, list kosong TIDAK diisi ulang.
+if (!isset($cfg['list_follow_wl']) || !isset($cfg['list_reverse_wl'])) {
+    if (!isset($cfg['list_follow_wl'])) $listFollowWl = listBawaanFollowWl();
+    if (!isset($cfg['list_reverse_wl'])) $listReverseWl = listBawaanReverseWl();
+    simpanListWl();
+}
+// Status fitur pola WL + Auto Parlay untuk jalan bot kali ini.
+$followWlAktif = false;
+$reverseWlAktif = false;
+$autoParlayBatas = 0; // 0 = Auto Parlay mati; selain itu batas menang beruntun
+$riwayatWl = '';      // urutan W/L sesi ini, misal "WLWWL" (statusWL)
+$parlayMenang = 0;    // menang beruntun dalam siklus Auto Parlay berjalan
+$hiloWarnaCadangan = 'red'; // warna pilihan strategi HiLo (lawan J,Q,K,A saat dibalik)
 
 // Minimal taruhan server DIDIHUB (ketiga game): 1000.
 $minBet = 1000;
@@ -434,11 +455,17 @@ function ukuranLayar(): array
 // (berubah selama bot jalan); modal awal tetap.
 function cetakRingkasanSesi(): void
 {
-    global $nick, $saldo, $saldoGold, $modalAwal, $namaGame, $game, $pasar5d, $mode, $strategy, $nominal, $satuan, $martingale, $martingaleMult, $martingaleMax, $targetProfit, $batasSaldoBawah;
-    echo "Login sebagai: $nick | Diamond: $saldo | Gold: $saldoGold | Modal awal: " . number_format($modalAwal, 2, '.', '') . "\n";
-    $teksPasar = ($game === '5d') ? ' | Pasar: ' . (($pasar5d ?? 'sum') === 'posisi' ? 'Posisi A-E' : 'SUM') : '';
+    global $nick, $saldo, $saldoGold, $modalAwal, $namaGame, $game, $pasar5d, $pasarWingo, $mode, $strategy, $nominal, $satuan, $martingale, $martingaleMult, $martingaleMax, $targetProfit, $batasSaldoBawah, $autoParlayBatas, $followWlAktif, $reverseWlAktif;
+    if ($mode === 'predict_only') {
+        echo "Prediksi saja (tanpa login)\n";
+    } else {
+        echo "Login sebagai: $nick | Diamond: $saldo | Gold: $saldoGold | Modal awal: " . number_format($modalAwal, 2, '.', '') . "\n";
+    }
+    $teksPasar = ($game === '5d') ? ' | Pasar: ' . (($pasar5d ?? 'sum') === 'posisi' ? 'Posisi A-E' : 'SUM') : (($game === 'wingo') ? ' | Pasar: ' . (['ukuran' => 'BIG/SMALL', 'empat' => 'BIG/SMALL/RED/GREEN', 'combo' => 'Combo ukuran+warna', 'angka' => 'Angka 0-9'][$pasarWingo ?? 'empat'] ?? 'BIG/SMALL/RED/GREEN') : '');
     echo "Game: $namaGame$teksPasar | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
     if ($mode === 'auto_bet' && $martingale) echo " | Martingale: AKTIF (x" . sprintf('%g', $martingaleMult) . ", maks {$martingaleMax} level)";
+    if ($mode === 'auto_bet' && $autoParlayBatas > 0) echo " | Auto Parlay: batas $autoParlayBatas menang";
+    if ($followWlAktif || $reverseWlAktif) echo " | Pola WL: " . trim(($followWlAktif ? 'Follow ' : '') . ($reverseWlAktif ? 'Reverse' : ''));
     if ($mode === 'auto_bet' && $targetProfit > 0) echo " | Target profit: $targetProfit $satuan";
     if ($mode === 'auto_bet' && $batasSaldoBawah > 0) echo " | Berhenti jika saldo < $batasSaldoBawah $satuan";
     echo "\nBerhenti: Ctrl+C\n\n";
@@ -817,12 +844,244 @@ function kalkulatorModal(): void
     tanya("Tekan Enter untuk kembali... ", '');
 }
 
+// ---------- AUTO PARLAY + POLA WL (baru v2.5.0, dari LC BOT) ----------
+// Auto Parlay: taruhan naik x pengali setiap MENANG dari bet awal,
+// sampai batas menang beruntun, lalu balik ke nominal. Kalah ->
+// parlay putus dan Martingale kompensasi kekalahan berjalan normal
+// seperti biasa. Menang saat kompensasi Martingale -> balik nominal,
+// parlay mulai lagi dari awal.
+// Contoh nominal 1000, pengali 2, batas 3:
+//   1000 W -> 2000 W -> 4000 W -> balik 1000
+//   1000 W -> 2000 L -> 2000 (kompensasi) W -> balik 1000
+function taruhanBerikut(int $loseStreak): int
+{
+    global $nominal, $martingale, $martingaleMax, $martingaleMult, $autoParlayBatas, $parlayMenang;
+    if (!$martingale) return $nominal;
+    if ($loseStreak > 0) {
+        // Kompensasi kekalahan (Martingale biasa).
+        return (int)round($nominal * pow($martingaleMult, $loseStreak % $martingaleMax));
+    }
+    if ($autoParlayBatas > 0 && $parlayMenang > 0) {
+        // Naik karena menang beruntun (Auto Parlay).
+        return (int)round($nominal * pow($martingaleMult, $parlayMenang));
+    }
+    return $nominal;
+}
+
+// Catat hasil ronde ke riwayat W/L (statusWL) + perbarui siklus
+// Auto Parlay. $loseStreakSebelum = kalah beruntun SEBELUM ronde
+// ini dinilai (untuk tahu menang ini menang pemulihan atau bukan).
+function catatWl(bool $menang, int $loseStreakSebelum): void
+{
+    global $riwayatWl, $parlayMenang, $autoParlayBatas, $mode;
+    $riwayatWl .= $menang ? 'W' : 'L';
+    if (strlen($riwayatWl) > 200) $riwayatWl = substr($riwayatWl, -200);
+    if ($mode !== 'auto_bet' || $autoParlayBatas <= 0) return;
+    if (!$menang) { $parlayMenang = 0; return; } // kalah: parlay putus
+    if ($loseStreakSebelum > 0) { $parlayMenang = 0; return; } // menang pemulihan: parlay mulai lagi
+    $parlayMenang++;
+    if ($parlayMenang >= $autoParlayBatas) $parlayMenang = 0; // batas menang tercapai: balik nominal
+}
+
+// Cari pola WL yang cocok dengan akhir riwayat W/L sesi ini.
+// Kalau beberapa pola cocok, yang TERPANJANG yang dipakai; seri
+// -> Reverse didahulukan. Mengembalikan null kalau tidak ada cocok.
+function polaWlTerbaik(): ?array
+{
+    global $riwayatWl, $listFollowWl, $listReverseWl, $followWlAktif, $reverseWlAktif;
+    $terbaik = null;
+    $cekList = function (array $list, string $fitur) use (&$terbaik, $riwayatWl) {
+        foreach ($list as $item) {
+            if (!is_array($item)) continue;
+            $pola = strtoupper((string)($item['pola'] ?? ''));
+            if ($pola === '' || strlen($pola) > strlen($riwayatWl)) continue;
+            if (substr($riwayatWl, -strlen($pola)) !== $pola) continue;
+            if ($terbaik === null || strlen($pola) > strlen($terbaik['pola'])) {
+                $terbaik = [
+                    'fitur' => $fitur,
+                    'judul' => (string)($item['judul'] ?? ''),
+                    'pola' => $pola,
+                    'mode' => strtolower((string)($item['mode'] ?? 'lawan')),
+                ];
+            }
+        }
+    };
+    if ($reverseWlAktif) $cekList($listReverseWl, 'reverse');
+    if ($followWlAktif) $cekList($listFollowWl, 'follow');
+    return $terbaik;
+}
+
+// Lawan dari pilihan taruhan (untuk membalik bet/prediksi).
+// X50 (4 warna) dan Dice (6 muka) tidak punya lawan alami —
+// pilihan dikembalikan apa adanya.
+function balikPilihan(string $game, string $pilih): string
+{
+    global $hiloWarnaCadangan;
+    if ($game === 'wingo') {
+        if (ctype_digit($pilih)) return (string)(9 - (int)$pilih); // angka -> cerminnya
+        return ['big' => 'small', 'small' => 'big', 'red' => 'green', 'green' => 'red', 'sr' => 'bg', 'bg' => 'sr', 'sg' => 'br', 'br' => 'sg'][$pilih] ?? $pilih;
+    }
+    if ($game === 'dt') {
+        if ($pilih === '0') return '1'; // DRAGON -> TIGER
+        if ($pilih === '1') return '0'; // TIGER -> DRAGON
+        return $pilih; // TIE tetap TIE
+    }
+    if ($game === '5d') return ['13' => '12', '12' => '13', '11' => '10', '10' => '11'][$pilih] ?? $pilih;
+    if ($game === 'hilo') {
+        if ($pilih === 'red') return 'black';
+        if ($pilih === 'black') return 'red';
+        if ($pilih === 'face') return $hiloWarnaCadangan; // J,Q,K,A -> warna pilihan strategi
+    }
+    return $pilih;
+}
+
+// Terapkan pola WL ke pilihan ronde ini.
+// Mengembalikan [pilihan tampilan, pilihan bet, catatan]:
+// - Follow WL mode LAWAN: bet dibalik, tampilan prediksi tetap asli.
+// - Follow WL mode IKUTI: bet normal, tidak dibalik.
+// - Reverse: prediksi (tampilan) dan bet dibalik sekaligus.
+function terapkanPolaWl(string $game, string $pilih): array
+{
+    if ($game === 'x50' || $game === 'dice') return [$pilih, $pilih, ''];
+    $cocok = polaWlTerbaik();
+    if ($cocok === null) return [$pilih, $pilih, ''];
+    if ($cocok['fitur'] === 'follow' && $cocok['mode'] === 'ikuti') {
+        return [$pilih, $pilih, "Pola Follow WL '{$cocok['judul']}' ({$cocok['pola']}) cocok — mode IKUTI, bet normal."];
+    }
+    $balik = balikPilihan($game, $pilih);
+    if ($cocok['fitur'] === 'reverse') {
+        return [$balik, $balik, "Pola Reverse '{$cocok['judul']}' ({$cocok['pola']}) cocok — prediksi & bet dibalik."];
+    }
+    return [$pilih, $balik, "Pola Follow WL '{$cocok['judul']}' ({$cocok['pola']}) cocok — bet dibalik, prediksi tetap."];
+}
+
+function simpanListWl(): void
+{
+    global $cfg, $cfgPath, $listFollowWl, $listReverseWl;
+    $cfg['list_follow_wl'] = $listFollowWl;
+    $cfg['list_reverse_wl'] = $listReverseWl;
+    file_put_contents($cfgPath, json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+}
+
+function tampilListWl(): void
+{
+    global $listFollowWl, $listReverseWl;
+    echo "List Auto Follow WL:\n";
+    if (count($listFollowWl) === 0) echo "  (kosong)\n";
+    foreach ($listFollowWl as $i => $it) {
+        echo "  " . ($i + 1) . ". {$it['judul']} — pola {$it['pola']} — mode " . strtoupper((string)($it['mode'] ?? 'lawan')) . "\n";
+    }
+    echo "List Auto Reverse:\n";
+    if (count($listReverseWl) === 0) echo "  (kosong)\n";
+    foreach ($listReverseWl as $i => $it) {
+        echo "  " . ($i + 1) . ". {$it['judul']} — pola {$it['pola']} — selalu LAWAN\n";
+    }
+}
+
+// Menu kelola list pola WL (PILIH GAME 8). List tersimpan di
+// config.json. Contoh dari LC BOT: Follow judul ZZ pola WLW mode
+// LAWAN; Reverse judul 212 pola WWLWW.
+// List pola bawaan bot (dipakai seed awal + menu otomatis).
+function listBawaanFollowWl(): array
+{
+    return [
+        ['judul' => 'ZZ',     'pola' => 'WLW',  'mode' => 'lawan'],
+        ['judul' => 'L3',     'pola' => 'LLL',  'mode' => 'lawan'],
+        ['judul' => 'W3',     'pola' => 'WWW',  'mode' => 'lawan'],
+        ['judul' => 'WLL',    'pola' => 'WLL',  'mode' => 'lawan'],
+        ['judul' => 'LWW',    'pola' => 'LWW',  'mode' => 'lawan'],
+        ['judul' => 'Zigzag', 'pola' => 'WLWL', 'mode' => 'lawan'],
+        ['judul' => 'Zigzag2','pola' => 'LWLW', 'mode' => 'lawan'],
+    ];
+}
+
+function listBawaanReverseWl(): array
+{
+    return [
+        ['judul' => '212',     'pola' => 'WWLWW'],
+        ['judul' => 'L4',      'pola' => 'LLLL'],
+        ['judul' => 'W4',      'pola' => 'WWWW'],
+        ['judul' => 'WWLL',    'pola' => 'WWLL'],
+        ['judul' => 'LLWW',    'pola' => 'LLWW'],
+        ['judul' => 'Zigzag5', 'pola' => 'WLWLW'],
+        ['judul' => 'Zigzag5b','pola' => 'LWLWL'],
+    ];
+}
+
+function kelolaListWl(): void
+{
+    global $listFollowWl, $listReverseWl;
+    while (true) {
+        // Dua pilihan (baru v2.5.6): list otomatis dari bot atau custom.
+        tampilBanner();
+        echo "\033[1;36mKELOLA LIST POLA WL:\033[0m\n";
+        tampilListWl();
+        echo "\n  0. Kembali\n";
+        echo "  1. List otomatis dari bot (pakai list bawaan bot)\n";
+        echo "  2. Custom (tambah/lihat/hapus list sendiri)\n";
+        $pilihAwal = tanya("Pilih [0/1/2, Enter = 0]: ", '0');
+        if ($pilihAwal === '0') return;
+        if ($pilihAwal === '1') {
+            $yakin = strtolower(trim(tanya("Timpa list sekarang dengan list bawaan bot? [y/N]: ", 'n')));
+            if ($yakin !== 'y') { echo "Batal.\n"; tanya("Tekan Enter... ", ''); continue; }
+            $listFollowWl = listBawaanFollowWl();
+            $listReverseWl = listBawaanReverseWl();
+            simpanListWl();
+            echo "List otomatis dari bot terpasang dan tersimpan di config.json:\n";
+            tampilListWl();
+            tanya("Tekan Enter... ", '');
+            continue;
+        }
+        if ($pilihAwal !== '2') continue;
+        // Custom: tambah/hapus list sendiri.
+        while (true) {
+        tampilBanner();
+        echo "\033[1;36mKELOLA LIST POLA WL (CUSTOM):\033[0m\n";
+        tampilListWl();
+        echo "\n  0. Kembali\n";
+        echo "  1. Tambah list Follow WL\n";
+        echo "  2. Tambah list Reverse\n";
+        echo "  3. Hapus list Follow WL\n";
+        echo "  4. Hapus list Reverse\n";
+        $pilihMenu = tanya("Pilih [0/1/2/3/4, Enter = 0]: ", '0');
+        if ($pilihMenu === '0') break;
+        if ($pilihMenu === '1' || $pilihMenu === '2') {
+            $judul = trim(tanya("Judul list (misal ZZ): ", ''));
+            if ($judul === '') { echo "Judul kosong, batal.\n"; tanya("Tekan Enter... ", ''); continue; }
+            $pola = strtoupper(trim(tanya("Pola W/L (misal WLW): ", '')));
+            if (!preg_match('/^[WL]+$/', $pola)) { echo "Pola hanya boleh huruf W dan L, batal.\n"; tanya("Tekan Enter... ", ''); continue; }
+            if ($pilihMenu === '1') {
+                $modePola = tanya("Mode [1 = LAWAN, 2 = IKUTI, Enter = 1]: ", '1');
+                $listFollowWl[] = ['judul' => $judul, 'pola' => $pola, 'mode' => ($modePola === '2' ? 'ikuti' : 'lawan')];
+            } else {
+                $listReverseWl[] = ['judul' => $judul, 'pola' => $pola];
+            }
+            simpanListWl();
+            echo "List '$judul' ($pola) tersimpan di config.json.\n";
+            tanya("Tekan Enter... ", '');
+        } elseif ($pilihMenu === '3' || $pilihMenu === '4') {
+            $daftar = $pilihMenu === '3' ? $listFollowWl : $listReverseWl;
+            if (count($daftar) === 0) { echo "List kosong.\n"; tanya("Tekan Enter... ", ''); continue; }
+            $nomor = (int)tanya("Nomor list yang dihapus [Enter = batal]: ", '0');
+            if ($nomor < 1 || $nomor > count($daftar)) { echo "Batal.\n"; tanya("Tekan Enter... ", ''); continue; }
+            $terhapus = $daftar[$nomor - 1];
+            array_splice($daftar, $nomor - 1, 1);
+            if ($pilihMenu === '3') $listFollowWl = $daftar; else $listReverseWl = $daftar;
+            simpanListWl();
+            echo "List '{$terhapus['judul']}' dihapus.\n";
+            tanya("Tekan Enter... ", '');
+        }
+        }
+    }
+}
+
 // Pilihan hanya berlaku untuk jalan bot kali ini; config.json tidak diubah.
 // Tiap menu punya "0. Kembali" untuk balik ke menu sebelumnya
 // (dari PILIH GAME, 0 = keluar bot).
 $langkah = 'game';
 $type5d = 131;
 $pasar5d = 'sum'; // 5D: 'sum' (default) atau 'posisi' (A-E bergiliran)
+$pasarWingo = 'empat'; // WinGo: 'ukuran' | 'empat' | 'combo'
 while (true) {
     if ($langkah === 'game') {
         echo "\033[1;36mPILIH GAME:\033[0m\n";
@@ -834,10 +1093,16 @@ while (true) {
         echo "  5. 5D Lotre\n";
         echo "  6. HiLo\n";
         echo "  7. Kalkulator Modal\n";
-        $pilihGame = tanya("Pilih game [0/1/2/3/4/5/6/7]: ", '1');
+        echo "  8. Kelola List Pola WL\n";
+        $pilihGame = tanya("Pilih game [0/1/2/3/4/5/6/7/8]: ", '1');
         if ($pilihGame === '0') { echo "Bot berhenti.\n"; exit(0); }
         if ($pilihGame === '7') {
             kalkulatorModal();
+            tampilBanner();
+            continue;
+        }
+        if ($pilihGame === '8') {
+            kelolaListWl();
             tampilBanner();
             continue;
         }
@@ -852,7 +1117,22 @@ while (true) {
         }
         $satuan = ($game === 'wingo' || $game === '5d') ? 'koin' : 'diamond';
         tampilBanner(); // bersihkan pilihan game yang sudah dipilih
-        $langkah = $game === '5d' ? 'durasi' : 'mode';
+        $langkah = $game === '5d' ? 'durasi' : ($game === 'wingo' ? 'pasarwingo' : 'mode');
+    } elseif ($langkah === 'pasarwingo') {
+        // Pasar WinGo (baru v2.5.2): 1. BIG/SMALL saja,
+        // 2. BIG/SMALL/RED/GREEN pilih satu (sinyal terkuat),
+        // 3. Combo ukuran+warna sekali bet (S/R, S/G, B/R, B/G).
+        echo "\033[1;36mPILIH PASAR WINGO:\033[0m\n";
+        echo "  0. Kembali (pilih game)\n";
+        echo "  1. BIG/SMALL saja\n";
+        echo "  2. BIG/SMALL/RED/GREEN (pilih satu, sinyal terkuat)\n";
+        echo "  3. BIG/SMALL + WARNA (combo sekali bet: S/R, S/G, B/R, B/G)\n";
+        echo "  4. ANGKA 0-9 saja (satu angka prediksi bot, odds 9x)\n";
+        $pilihPasarWingo = tanya("Pilih pasar [0/1/2/3/4, Enter = 2]: ", '2');
+        if ($pilihPasarWingo === '0') { tampilBanner(); $langkah = 'game'; continue; }
+        $pasarWingo = ['1' => 'ukuran', '2' => 'empat', '3' => 'combo', '4' => 'angka'][$pilihPasarWingo] ?? 'empat';
+        tampilBanner(); // bersihkan pilihan pasar yang sudah dipilih
+        $langkah = 'mode';
     } elseif ($langkah === 'durasi') {
         // Durasi 5D: 131 = Super Cepat 30 detik, 132 = Cepat 1 menit,
         // 133 = Standar 3 menit. Default 131 (sama seperti situs).
@@ -880,30 +1160,32 @@ while (true) {
         tampilBanner(); // bersihkan pilihan pasar yang sudah dipilih
         $langkah = 'mode';
     } elseif ($langkah === 'mode') {
-        // Login dulu kalau token belum ada (hanya sekali — kalau
-        // token sudah ada, langsung lanjut ke menu mode).
-        if ($userToken === '' || str_starts_with($userToken, 'ISI_')) {
-            echo "user_token belum ada di config.json — login atau daftar dulu.\n";
-            if (!mintaLogin()) {
-                echo "Login gagal. Kalau mau isi manual, ambil user_token dari cookie luck_main_token.\n";
-                exit(1);
-            }
-        }
+        // Prediksi saja TIDAK perlu login/daftar (baru v2.5.3) —
+        // data hasil game bersifat publik. Login/daftar hanya
+        // diminta kalau memilih auto bet dan token belum ada.
         echo "\n\033[1;36mPILIH MODE:\033[0m\n";
         echo "  0. Kembali (pilih game)\n";
         echo "  1. Prediksi saja (tidak bertaruh)\n";
         echo "  2. Auto bet (prediksi + langsung bertaruh)\n";
         $pilihMode = tanya("Pilih mode [0/1/2, Enter = 1]: ", '1');
-        if ($pilihMode === '0') { tampilBanner(); $langkah = $game === '5d' ? 'pasar' : 'game'; continue; }
+        if ($pilihMode === '0') { tampilBanner(); $langkah = $game === '5d' ? 'pasar' : ($game === 'wingo' ? 'pasarwingo' : 'game'); continue; }
         $mode = $pilihMode === '2' ? 'auto_bet' : 'predict_only';
+        if ($mode === 'auto_bet' && ($userToken === '' || str_starts_with($userToken, 'ISI_'))) {
+            echo "Auto bet perlu login DIDIHUB — login atau daftar dulu.\n";
+            if (!mintaLogin()) {
+                echo "Login gagal. Kalau mau isi manual, ambil user_token dari cookie luck_main_token.\n";
+                exit(1);
+            }
+        }
         tampilBanner(); // bersihkan pilihan mode yang sudah dipilih
         if ($game === '5d' && $pasar5d === 'posisi') {
             // Posisi A-E: taruhan bergiliran tetap, tidak pakai strategi prediksi.
             $strategy = 'rotasi';
-            break;
+            $langkah = 'fiturwl';
+            continue;
         }
         $langkah = 'strategi';
-    } else { // strategi
+    } elseif ($langkah === 'strategi') {
         echo "\n\033[1;36mPILIH STRATEGI:\033[0m\n";
         echo "  0. Kembali (pilih mode)\n";
         echo "  1. Adaptive (backtest, pakai yang sedang akurat)\n";
@@ -916,6 +1198,24 @@ while (true) {
         $daftarStrategi = ['1' => 'adaptive', '2' => 'trend', '3' => 'reversal', '4' => 'follow', '5' => 'random'];
         $strategy = $daftarStrategi[$pilihStrategi] ?? 'adaptive';
         tampilBanner(); // bersihkan pilihan strategi yang sudah dipilih
+        $langkah = 'fiturwl';
+    } else { // fiturwl
+        // Fitur pola WL (baru v2.5.0): Auto Follow WL membalik bet
+        // saja saat pola W/L cocok; Auto Reverse membalik prediksi
+        // + bet sekaligus. List polanya dikelola di menu 8.
+        echo "\n\033[1;36mFITUR POLA WL:\033[0m\n";
+        echo "  0. Kembali\n";
+        echo "  1. Auto Follow WL saja\n";
+        echo "  2. Auto Reverse saja\n";
+        echo "  3. Keduanya (Follow WL + Reverse)\n";
+        $pilihFitur = tanya("Pilih fitur pola WL [0/1/2/3, Enter = mati]: ", '');
+        if ($pilihFitur === '0') { tampilBanner(); $langkah = ($game === '5d' && $pasar5d === 'posisi') ? 'mode' : 'strategi'; continue; }
+        $followWlAktif = ($pilihFitur === '1' || $pilihFitur === '3');
+        $reverseWlAktif = ($pilihFitur === '2' || $pilihFitur === '3');
+        tampilBanner(); // bersihkan pilihan fitur yang sudah dipilih
+        if ($followWlAktif && count($listFollowWl) === 0) echo "Catatan: list Follow WL masih kosong — buat dulu di menu 8 (Kelola List Pola WL).\n";
+        if ($reverseWlAktif && count($listReverseWl) === 0) echo "Catatan: list Reverse masih kosong — buat dulu di menu 8 (Kelola List Pola WL).\n";
+        if (($game === 'x50' || $game === 'dice') && ($followWlAktif || $reverseWlAktif)) echo "Catatan: pola WL tidak membalik taruhan di X50/Dice (tidak ada lawan alaminya).\n";
         break;
     }
 }
@@ -957,12 +1257,27 @@ if ($mode === 'auto_bet') {
     $jawabBatasBawah = tanya("Berhenti jika saldo di bawah ($satuan, Enter = tidak ada batas): ", '0');
     $batasBawahBaru = (float)str_replace(',', '.', $jawabBatasBawah);
     if ($batasBawahBaru > 0) $batasSaldoBawah = $batasBawahBaru;
+    // Auto Parlay (baru v2.5.0): taruhan naik x pengali setiap
+    // menang dari bet awal, sampai batas menang beruntun, lalu
+    // balik nominal. Kalah -> Martingale kompensasi normal.
+    $jawabParlay = tanya("Auto Parlay batas menang beruntun (Enter = mati, misal 3): ", '0');
+    $parlayBaru = (int)$jawabParlay;
+    if ($parlayBaru >= 2) {
+        $autoParlayBatas = $parlayBaru;
+        $progParlay = [];
+        for ($i = 0; $i < $autoParlayBatas; $i++) $progParlay[] = (int)round($nominal * pow($martingaleMult, $i));
+        echo "Auto Parlay AKTIF (batas $autoParlayBatas menang): " . implode(' -> ', $progParlay) . " -> kembali ke $nominal\n";
+    } elseif ($parlayBaru === 1) {
+        echo "Batas menang 1 = Auto Parlay mati (bet selalu balik nominal).\n";
+    }
     tampilBanner(); // bersihkan pilihan nominal/Martingale/target yang sudah dipilih
 }
 $namaGame = ['wingo' => 'WinGo', 'x50' => 'X50', 'dice' => 'Dice', 'dt' => 'Dragon Tiger', '5d' => '5D Lotre', 'hilo' => 'HiLo'][$game];
-$teksPasar = ($game === '5d') ? ' | Pasar: ' . (($pasar5d ?? 'sum') === 'posisi' ? 'Posisi A-E' : 'SUM') : '';
+$teksPasar = ($game === '5d') ? ' | Pasar: ' . (($pasar5d ?? 'sum') === 'posisi' ? 'Posisi A-E' : 'SUM') : (($game === 'wingo') ? ' | Pasar: ' . (['ukuran' => 'BIG/SMALL', 'empat' => 'BIG/SMALL/RED/GREEN', 'combo' => 'Combo ukuran+warna', 'angka' => 'Angka 0-9'][$pasarWingo ?? 'empat'] ?? 'BIG/SMALL/RED/GREEN') : '');
 echo "\nGame: $namaGame$teksPasar | Mode: $mode | Strategi: $strategy | Nominal: $nominal $satuan";
 if ($mode === 'auto_bet' && $martingale) echo " | Martingale: AKTIF (x" . sprintf('%g', $martingaleMult) . ", maks {$martingaleMax} level)";
+if ($mode === 'auto_bet' && $autoParlayBatas > 0) echo " | Auto Parlay: batas $autoParlayBatas menang";
+if ($followWlAktif || $reverseWlAktif) echo " | Pola WL: " . trim(($followWlAktif ? 'Follow ' : '') . ($reverseWlAktif ? 'Reverse' : ''));
 if ($mode === 'auto_bet' && $targetProfit > 0) echo " | Target profit: $targetProfit $satuan";
 if ($mode === 'auto_bet' && $batasSaldoBawah > 0) echo " | Berhenti jika saldo < $batasSaldoBawah $satuan";
 echo "\n";
@@ -1066,6 +1381,8 @@ function saldoTersedia(): float
 function tampilSaldoTarget(bool $cetak = true): bool
 {
     global $mode, $modalAwal, $targetProfit;
+    // Prediksi saja: tidak ada teks SALDO/Modal (baru v2.5.3).
+    if ($mode === 'predict_only') return false;
     $saldoSkrg = saldoTersedia();
     $perubahan = $saldoSkrg - $modalAwal;
     $tanda = $perubahan >= 0 ? '+' : '';
@@ -1106,6 +1423,16 @@ function saldoDiBawahBatas(): bool
 // Kalau berhasil, bot lanjut dengan token baru; kalau gagal, berhenti.
 function tokenMati(): void
 {
+    global $mode, $userToken;
+    if ($mode === 'predict_only') {
+        // Prediksi saja tidak perlu login: token yang tidak valid
+        // dibuang, data publik tetap bisa dibaca tanpa token.
+        if ($userToken !== '') {
+            $userToken = '';
+            echo "Token tidak valid — dibuang, lanjut prediksi tanpa login.\n";
+        }
+        return;
+    }
     echo "Token kedaluwarsa / tidak valid (HTTP 401).\n";
     echo "Coba login ulang pakai email + sandi.\n";
     if (mintaLogin()) {
@@ -1120,85 +1447,116 @@ function tokenMati(): void
 // Ketiga fungsi di bawah mengembalikan LANGSUNG pilihannya
 // (string), tanpa baris alasan — baris itu sudah dihapus dari tampilan.
 
-// Prediksi BIG/SMALL WinGo dari riwayat hasil (terbaru dulu).
-// Angka 0-4 = SMALL, 5-9 = BIG. Mengembalikan 'big' / 'small'.
-function prediksiWingo(array $list, string $strategy): string
+// Prediksi WinGo 4 pilihan (baru v2.5.1): RED / GREEN / BIG /
+// SMALL, dipilih SATU tiap ronde. Strategi yang sama dipakai di
+// dua market biner — Warna (RED genap / GREEN ganjil) dan Ukuran
+// (BIG 5-9 / SMALL 0-4) — lalu market yang sinyalnya lebih kuat
+// yang dipertaruhkan, seperti HiLo/5D. Seri -> Ukuran didahulukan
+// (odds 2x bersih, tanpa risiko ungu profit setengah).
+// betNumber dari bundle game situs (game.65af2f8f.js, numberText +
+// handleOdds): 10 = Red, 11 = Green, 20 = Small, 21 = Big.
+// Angka 0 = merah+ungu, 5 = hijau+ungu: taruhan warna yang kena
+// ungu dibayar 1.5x (profit setengah) dan ronde itu di-SKIP bot
+// (tidak dihitung W/L, streak & taruhan berikutnya tetap).
+function prediksiWingo(array $list, string $strategy, string $pasar = 'empat'): string
 {
-    $hasil = [];
+    // Pasar: 'ukuran' = BIG/SMALL saja; 'empat' = BIG/SMALL/RED/
+    // GREEN pilih satu (sinyal terkuat); 'combo' = ukuran+warna
+    // sekali bet (sr/sg/br/bg dari pilihan tiap market).
+    $acak = $pasar === 'ukuran' ? ['big', 'small'] : ($pasar === 'combo' ? ['sr', 'sg', 'br', 'bg'] : ($pasar === 'angka' ? ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] : ['red', 'green', 'big', 'small']));
+    $warna = [];
+    $ukuran = [];
+    $angkaList = [];
     foreach ($list as $item) {
         $n = (int)($item['number'] ?? -1);
         if ($n < 0 || $n > 9) continue;
-        $hasil[] = $n >= 5 ? 'big' : 'small';
+        $warna[] = ($n % 2 === 0) ? 'R' : 'G';
+        $ukuran[] = $n >= 5 ? 'B' : 'S';
+        $angkaList[] = $n;
     }
-    if (count($hasil) === 0) {
-        return mt_rand(0, 1) === 0 ? 'small' : 'big';
+    if ($pasar === 'angka' && count($angkaList) > 0 && $strategy !== 'random') {
+        return (string)prediksiAngkaWingo($angkaList, $strategy);
     }
-    if ($strategy === 'random') {
-        return mt_rand(0, 1) === 0 ? 'small' : 'big';
+    if (count($warna) === 0) return $acak[mt_rand(0, count($acak) - 1)];
+    if ($strategy === 'random') return $acak[mt_rand(0, count($acak) - 1)];
+    $a = prediksiBiner($warna, $strategy);
+    $b = prediksiBiner($ukuran, $strategy);
+    if ($pasar === 'ukuran') {
+        return $b['pilih'] === 'B' ? 'big' : 'small';
     }
-    // Streak hasil yang sama, dihitung dari yang terbaru.
-    $streak = 1;
-    for ($i = 1; $i < count($hasil); $i++) {
-        if ($hasil[$i] === $hasil[0]) $streak++;
-        else break;
+    if ($pasar === 'combo') {
+        // Combo: pilihan ukuran + pilihan warna digabung.
+        return ($b['pilih'] === 'B' ? 'b' : 's') . ($a['pilih'] === 'R' ? 'r' : 'g');
     }
-    $big = 0;
-    foreach ($hasil as $h) if ($h === 'big') $big++;
-    $small = count($hasil) - $big;
-    $mayoritas = $big >= $small ? 'big' : 'small';
-    // Satu prediksi "apa yang akan dipilih strategi X" dari data lama.
-    // Dipakai adaptive untuk backtest.
-    $pilihStrategi = static function (array $h, string $s): string {
-        $st = 1;
-        for ($i = 1; $i < count($h); $i++) {
-            if ($h[$i] === $h[0]) $st++;
-            else break;
+    if ($a['skor'] > $b['skor']) {
+        return $a['pilih'] === 'R' ? 'red' : 'green';
+    }
+    return $b['pilih'] === 'B' ? 'big' : 'small';
+}
+
+// Prediksi satu angka 0-9 (pasar 'angka', baru v2.5.4; odds 9x,
+// betNumber = angkanya sendiri). $angkaList terbaru di depan.
+// trend = angka tersering, reversal = angka paling lama tidak
+// keluar, follow = angka hasil terakhir, adaptive = backtest
+// ketiganya di riwayat yang sama lalu pakai yang paling akurat.
+function prediksiAngkaWingo(array $angkaList, string $strategy): int
+{
+    $pilihStrategi = function (array $hist, string $strat): int {
+        if ($strat === 'follow') return $hist[0];
+        if ($strat === 'reversal') {
+            $terbaik = 0; $jarakTerbaik = -1;
+            for ($d = 0; $d <= 9; $d++) {
+                $pos = array_search($d, $hist, true);
+                $jarak = $pos === false ? count($hist) + 10 : $pos;
+                if ($jarak > $jarakTerbaik) { $jarakTerbaik = $jarak; $terbaik = $d; }
+            }
+            return $terbaik;
         }
-        $b = 0;
-        foreach ($h as $x) if ($x === 'big') $b++;
-        $may = $b >= (count($h) - $b) ? 'big' : 'small';
-        if ($s === 'trend') return $may;
-        if ($s === 'follow') return $st >= 2 ? $h[0] : $may;
-        // reversal
-        if ($st >= 3) return $h[0] === 'big' ? 'small' : 'big';
-        return $may;
+        // trend: tersering; seri -> yang paling baru keluar.
+        $hitung = array_count_values($hist);
+        $terbaik = $hist[0]; $maks = 0;
+        foreach ($hist as $n) {
+            if ($hitung[$n] > $maks) { $maks = $hitung[$n]; $terbaik = $n; }
+        }
+        return $terbaik;
     };
-    if ($strategy === 'trend') return $mayoritas;
-    if ($strategy === 'follow') {
-        if ($streak >= 2) return $hasil[0];
-        return $mayoritas;
-    }
-    if ($strategy === 'adaptive') {
-        // Backtest 15 ronde terakhir: untuk tiap ronde lama, apa yang
-        // akan diprediksi reversal, trend & follow dari data SEBELUM
-        // ronde itu, lalu pakai yang akurasinya lebih bagus saat ini.
-        // 'follow' ikut diuji supaya saat ada streak panjang, adaptive
-        // bisa pindah mengikut streak, bukan terus melawan/mayoritas lama.
-        $uji = min(15, count($hasil) - 1);
-        $skorRev = 0;
-        $skorTren = 0;
-        $skorFollow = 0;
-        $jml = 0;
-        for ($i = 0; $i < $uji; $i++) {
-            $lama = array_slice($hasil, $i + 1);
-            if (count($lama) < 3) continue;
-            if ($pilihStrategi($lama, 'reversal') === $hasil[$i]) $skorRev++;
-            if ($pilihStrategi($lama, 'trend') === $hasil[$i]) $skorTren++;
-            if ($pilihStrategi($lama, 'follow') === $hasil[$i]) $skorFollow++;
-            $jml++;
+    if ($strategy !== 'adaptive') return $pilihStrategi($angkaList, $strategy);
+    // Backtest tanpa mengintip masa depan: prediksi ronde k hanya
+    // dari hasil SEBELUM ronde k (indeks > k, karena terbaru di depan).
+    $skor = ['follow' => 0, 'trend' => 0, 'reversal' => 0];
+    $uji = min(15, count($angkaList) - 5);
+    for ($k = 0; $k < $uji; $k++) {
+        $sebelum = array_slice($angkaList, $k + 1);
+        foreach (array_keys($skor) as $strat) {
+            if ($pilihStrategi($sebelum, $strat) === $angkaList[$k]) $skor[$strat]++;
         }
-        if ($jml === 0) return $mayoritas;
-        // Pemenang = skor tertinggi; kalau seri, follow didahulukan
-        // (supaya streak panjang langsung diikuti), lalu trend.
-        $pemenang = 'trend';
-        $skorTerbaik = $skorTren;
-        if ($skorRev > $skorTerbaik) { $pemenang = 'reversal'; $skorTerbaik = $skorRev; }
-        if ($skorFollow >= $skorTerbaik) { $pemenang = 'follow'; $skorTerbaik = $skorFollow; }
-        return $pilihStrategi($hasil, $pemenang);
     }
-    // reversal (bawaan): streak panjang => prediksi berbalik.
-    if ($streak >= 3) return $hasil[0] === 'big' ? 'small' : 'big';
-    return $mayoritas;
+    $terbaik = 'follow';
+    foreach (['trend', 'reversal'] as $strat) {
+        if ($skor[$strat] > $skor[$terbaik]) $terbaik = $strat;
+    }
+    return $pilihStrategi($angkaList, $terbaik);
+}
+
+// Nilai pilihan WinGo terhadap angka hasil:
+// 'win' | 'loss' | 'skip' (taruhan warna kena angka ungu 0/5).
+function nilaiWingo(string $pilih, int $angka): string
+{
+    if ($pilih === 'red') {
+        if ($angka === 0) return 'skip';
+        return ($angka % 2 === 0) ? 'win' : 'loss';
+    }
+    if ($pilih === 'green') {
+        if ($angka === 5) return 'skip';
+        return ($angka % 2 === 1) ? 'win' : 'loss';
+    }
+    if ($pilih === 'big') return $angka >= 5 ? 'win' : 'loss';
+    if ($pilih === 'small') return $angka <= 4 ? 'win' : 'loss';
+    if (ctype_digit($pilih)) return (int)$pilih === $angka ? 'win' : 'loss'; // pasar angka 0-9
+    // Combo ukuran+warna (odds situs: S/R & B/G 3x karena 3 angka
+    // termasuk ungu, S/G & B/R 4.5x karena 2 angka). Tidak ada skip.
+    $setCombo = ['sr' => [0, 2, 4], 'sg' => [1, 3], 'br' => [6, 8], 'bg' => [5, 7, 9]];
+    return in_array($angka, $setCombo[$pilih] ?? [], true) ? 'win' : 'loss';
 }
 
 // Warna hasil X50 dari nama segmen ("blue-7" -> "blue", "gold" -> "gold").
@@ -1729,6 +2087,7 @@ function kartuHilo(?string $nama): ?array
 // Mengembalikan kunci taruhan: 'red' / 'black' / 'face'.
 function prediksiHilo(array $list, string $strategy): string
 {
+    global $hiloWarnaCadangan;
     $acak = ['red', 'black', 'face'];
     $warna = [];
     $angka = [];
@@ -1742,6 +2101,9 @@ function prediksiHilo(array $list, string $strategy): string
     if ($strategy === 'random') return $acak[mt_rand(0, 2)];
     $a = prediksiBiner($warna, $strategy);
     $b = prediksiBiner($angka, $strategy);
+    // Warna pilihan strategi disimpan sebagai cadangan: lawan
+    // J,Q,K,A kalau bet/prediksi dibalik pola WL.
+    $hiloWarnaCadangan = $a['pilih'] === 'R' ? 'red' : 'black';
     // J,Q,K,A hanya kalau sinyal kelompok angka menang dan
     // mengarah ke J,Q,K,A; selain itu warna (RED/BLACK).
     if ($b['skor'] > $a['skor'] && $b['pilih'] === 'F') {
@@ -1772,15 +2134,18 @@ function kirimTaruhan(string $game, int $roundId, string $period, string $pilih,
         return 'virtual';
     }
     if ($game === 'wingo') {
+        // betNumber: 10 = RED, 11 = GREEN, 20 = SMALL, 21 = BIG,
+        // combo 30 = S/R, 31 = B/R, 32 = S/G, 33 = B/G
+        // (dari bundle game situs, lihat prediksiWingo).
         $bet = api('POST', '/lottery/bet', [
             'betAmount' => $taruhan,
-            'betNumber' => $pilih === 'big' ? 21 : 20,
+            'betNumber' => ctype_digit($pilih) ? (int)$pilih : (['red' => 10, 'green' => 11, 'small' => 20, 'big' => 21, 'sr' => 30, 'br' => 31, 'sg' => 32, 'bg' => 33][$pilih] ?? 20),
             'roundId' => $roundId,
             'period' => $period,
             'gameId' => $type,
             'balanceType' => 'gold',
         ]);
-        $label = $pilih === 'big' ? 'BIG' : 'SMALL';
+        $label = ctype_digit($pilih) ? 'ANGKA ' . $pilih : (['sr' => 'S/R', 'sg' => 'S/G', 'br' => 'B/R', 'bg' => 'B/G'][$pilih] ?? strtoupper($pilih));
         $satuan = 'koin';
     } elseif ($game === 'x50') {
         $bet = api('POST', '/multi/x50/129/bet', [
@@ -1882,35 +2247,50 @@ if ($game === 'wingo') {
     echo "==============================================\n\n";
 }
 
-$info = api('GET', '/user/info');
-if ($lastHttp === 401 || !infoAkunValid($info)) {
-    tokenMati(); // coba login ulang pakai email + sandi; kalau gagal dia berhenti sendiri
-    $info = api('GET', '/user/info'); // coba lagi dengan token baru
+$nick = '-';
+$saldo = 0.0;
+$saldoGold = 0.0;
+$modalAwal = 0.0;
+if ($mode === 'auto_bet') {
+    // Info akun/saldo/modal hanya untuk auto bet. Prediksi saja
+    // jalan tanpa login (data hasil game publik) dan tanpa teks
+    // saldo/modal (baru v2.5.3).
+    $info = api('GET', '/user/info');
+    if ($lastHttp === 401 || !infoAkunValid($info)) {
+        tokenMati(); // coba login ulang pakai email + sandi; kalau gagal dia berhenti sendiri
+        $info = api('GET', '/user/info'); // coba lagi dengan token baru
+    }
+    if ($info === null || !infoAkunValid($info)) {
+        echo "Tidak bisa mengambil info akun (token tidak valid dan login ulang gagal), berhenti.\n";
+        exit(1);
+    }
+    $nick = $info['nickName'] ?? $info['data']['nickName'] ?? '?';
+    // Saldo utama bot adalah diamond; gold menutupi kekurangan saat
+    // taruhan (server mengambil diamond dulu — sama seperti web).
+    $saldo = (float)($info['diamond'] ?? $info['data']['diamond'] ?? 0);
+    $saldoGold = (float)($info['gold'] ?? $info['data']['gold'] ?? 0);
+    echo "Login sebagai: $nick | Diamond: $saldo | Gold: $saldoGold\n";
+    if (saldoTersedia() < $nominal) {
+        echo "Diamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari nominal ($nominal). Bot berhenti sebelum taruhan.\n";
+        echo "Isi saldo dulu kalau mau bertaruh, atau kecilkan nominal di menu.\n";
+        echo "Atau pilih mode 1 (prediksi saja) di menu untuk menguji prediksi tanpa bertaruh.\n";
+        exit(0);
+    }
+    // Modal awal = saldo saat bot mulai (dipakai menghitung +/- dan target).
+    $modalAwal = saldoTersedia();
+    echo "Modal awal: " . number_format($modalAwal, 2, '.', '') . " (Diamond: $saldo | Gold: $saldoGold)" . "\n";
 }
-if ($info === null || !infoAkunValid($info)) {
-    echo "Tidak bisa mengambil info akun (token tidak valid dan login ulang gagal), berhenti.\n";
-    exit(1);
-}
-$nick = $info['nickName'] ?? $info['data']['nickName'] ?? '?';
-// Saldo utama bot adalah diamond; gold menutupi kekurangan saat
-// taruhan (server mengambil diamond dulu — sama seperti web).
-$saldo = (float)($info['diamond'] ?? $info['data']['diamond'] ?? 0);
-$saldoGold = (float)($info['gold'] ?? $info['data']['gold'] ?? 0);
-echo "Login sebagai: $nick | Diamond: $saldo | Gold: $saldoGold\n";
-if ($mode !== 'predict_only' && saldoTersedia() < $nominal) {
-    echo "Diamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari nominal ($nominal). Bot berhenti sebelum taruhan.\n";
-    echo "Isi saldo dulu kalau mau bertaruh, atau kecilkan nominal di menu.\n";
-    echo "Atau pilih mode 1 (prediksi saja) di menu untuk menguji prediksi tanpa bertaruh.\n";
-    exit(0);
-}
-// Modal awal = saldo saat bot mulai (dipakai menghitung +/- dan target).
-$modalAwal = saldoTersedia();
-echo "Modal awal: " . number_format($modalAwal, 2, '.', '') . " (Diamond: $saldo | Gold: $saldoGold)" . "\n";
 if ($targetProfit > 0) {
     echo "Target profit: $targetProfit $satuan (bot berhenti kalau tercapai)\n";
 }
 if ($batasSaldoBawah > 0) {
     echo "Berhenti jika saldo di bawah: $batasSaldoBawah $satuan (bot berhenti sebelum taruhan)\n";
+}
+if ($autoParlayBatas > 0) {
+    echo "Auto Parlay: AKTIF (taruhan naik x" . sprintf('%g', $martingaleMult) . " tiap menang, batas $autoParlayBatas menang beruntun)\n";
+}
+if ($followWlAktif || $reverseWlAktif) {
+    echo "Fitur pola WL: " . trim(($followWlAktif ? 'Auto Follow WL ' : '') . ($reverseWlAktif ? 'Auto Reverse' : '')) . " AKTIF\n";
 }
 
 // Daftar warna X50 dari server (id + odds). Kalau gagal, pakai
@@ -2042,7 +2422,7 @@ if ($game === 'x50') {
         }
     }
 }
-echo ($mode === 'predict_only' ? "Mode prediksi saja, saldo tidak dicek. Bot mulai... (Ctrl+C untuk berhenti)\n\n" : "Saldo cukup. Bot mulai... (Ctrl+C untuk berhenti)\n\n");
+echo ($mode === 'predict_only' ? "Mode prediksi saja (tanpa login). Bot mulai... (Ctrl+C untuk berhenti)\n\n" : "Saldo cukup. Bot mulai... (Ctrl+C untuk berhenti)\n\n");
 echo "Strategi: $strategy | Mode: $mode\n";
 if ($mode === 'predict_only') echo "Mode predict_only: hanya prediksi, TIDAK bertaruh.\n";
 echo "\n";
@@ -2060,7 +2440,7 @@ echo "\n";
 // berjalan / terbanyak.
 function jalankanWingo(): void
 {
-    global $mode, $strategy, $nominal, $martingale, $martingaleMax, $martingaleMult, $type, $lastHttp, $saldo, $saldoGold, $minBet;
+    global $mode, $strategy, $nominal, $martingale, $martingaleMax, $martingaleMult, $type, $lastHttp, $saldo, $saldoGold, $minBet, $pasarWingo;
     $skorBenar = 0;
     $skorTotal = 0;
     $winStreak = 0;
@@ -2089,20 +2469,24 @@ function jalankanWingo(): void
         // endTime dalam milidetik -> detik.
         $endTs = isset($round['endTime']) ? (int)((int)$round['endTime'] / 1000) : false;
 
-        // 1. PREDIKSI dari riwayat hasil terakhir.
-        $pilih = mt_rand(0, 1) === 0 ? 'small' : 'big';
+        // 1. PREDIKSI dari riwayat hasil terakhir (RED/GREEN/BIG/SMALL).
+        $pilih = $pasarWingo === 'ukuran' ? ['big', 'small'][mt_rand(0, 1)] : ($pasarWingo === 'combo' ? ['sr', 'sg', 'br', 'bg'][mt_rand(0, 3)] : ($pasarWingo === 'angka' ? (string)mt_rand(0, 9) : ['red', 'green', 'big', 'small'][mt_rand(0, 3)]));
         $hist = api('GET', "/lottery/rounds?page=1&count=20&type=$type");
         if (tokenBermasalah($hist)) {
             tokenMati();
             $hist = api('GET', "/lottery/rounds?page=1&count=20&type=$type");
         }
         if ($hist !== null && isset($hist['items']) && is_array($hist['items'])) {
-            $pilih = prediksiWingo($hist['items'], $strategy);
+            $pilih = prediksiWingo($hist['items'], $strategy, $pasarWingo);
         }
-        $predEn = $pilih === 'big' ? 'BIG' : 'SMALL';
+        [$pilihTampil, $pilihBet, $catatanWl] = terapkanPolaWl('wingo', $pilih);
+        $namaWingo = ['sr' => 'S/R', 'sg' => 'S/G', 'br' => 'B/R', 'bg' => 'B/G'];
+        $predEn = ctype_digit($pilihTampil) ? 'ANGKA ' . $pilihTampil . ' (9x)' : ($namaWingo[$pilihTampil] ?? strtoupper($pilihTampil));
+        $predBetEn = ctype_digit($pilihBet) ? 'ANGKA ' . $pilihBet : ($namaWingo[$pilihBet] ?? strtoupper($pilihBet));
         gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
         echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn\033[0m\n";
+        if ($catatanWl !== '') echo "$catatanWl\n";
         echo "\n";
 
         $betStatus = '';
@@ -2112,12 +2496,7 @@ function jalankanWingo(): void
             // 2. AUTO BET sesuai prediksi.
             // Martingale: taruhan = nominal x pengali^(kalah beruntun),
             // dibatasi martingaleMax level, setelah itu balik ke nominal awal.
-            $taruhan = $nominal;
-            $mgLevel = 0;
-            if ($martingale) {
-                $mgLevel = $loseStreak % $martingaleMax;
-                $taruhan = (int)round($nominal * pow($martingaleMult, $mgLevel));
-            }
+            $taruhan = taruhanBerikut($loseStreak);
             // Saldo dicek ulang tiap periode karena taruhan bisa membesar.
             // Server mengambil diamond dulu, kekurangannya dari gold
             // (sama seperti web) — jadi yang dicek diamond + gold.
@@ -2135,8 +2514,8 @@ function jalankanWingo(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin\n";
-            $betStatus = kirimTaruhan('wingo', $roundId, $period, $pilih, $taruhan);
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin" . ($pilihBet !== $pilihTampil ? " ($predBetEn)" : "") . "\n";
+            $betStatus = kirimTaruhan('wingo', $roundId, $period, $pilihBet, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
 
@@ -2176,29 +2555,38 @@ function jalankanWingo(): void
             continue;
         }
         $angka = (int)$hasil['number'];
-        $aktual = $angka >= 5 ? 'big' : 'small';
-        $huruf = $aktual === 'big' ? 'B' : 'S';
+        $huruf = $angka >= 5 ? 'B' : 'S';
+        $nilai = nilaiWingo($pilihBet, $angka); // 'win' | 'loss' | 'skip'
 
-        // Nilai prediksi: WINN / LOSS + statistik W/L/Total/WR/WS/LS.
+        // Nilai prediksi: WINN / LOSS / SKIP + statistik W/L/Total/WR/WS/LS.
         // WS/LS menampilkan rekor beruntun TERBANYAK (tidak di-reset).
-        $skorTotal++;
-        if ($aktual === $pilih) {
-            $skorBenar++;
-            $winStreak++;
-            $loseStreak = 0;
-            if ($winStreak > $maxWinStreak) $maxWinStreak = $winStreak;
-            $winlose = 'WINN';
+        // SKIP = taruhan warna kena angka ungu (GREEN hasil 5 /
+        // RED hasil 0): profit setengah tetap masuk saldo, tapi
+        // ronde tidak dihitung W/L — riwayat WL, streak, dan
+        // taruhan ronde berikutnya tetap sama seperti ronde ini.
+        if ($nilai === 'skip') {
+            $winlose = 'SKIP';
         } else {
-            $winStreak = 0;
-            $loseStreak++;
-            if ($loseStreak > $maxLoseStreak) $maxLoseStreak = $loseStreak;
-            $winlose = 'LOSS';
+            catatWl($nilai === 'win', $loseStreak); // riwayat W/L + siklus Auto Parlay
+            $skorTotal++;
+            if ($nilai === 'win') {
+                $skorBenar++;
+                $winStreak++;
+                $loseStreak = 0;
+                if ($winStreak > $maxWinStreak) $maxWinStreak = $winStreak;
+                $winlose = 'WINN';
+            } else {
+                $winStreak = 0;
+                $loseStreak++;
+                if ($loseStreak > $maxLoseStreak) $maxLoseStreak = $loseStreak;
+                $winlose = 'LOSS';
+            }
         }
         $kalah = $skorTotal - $skorBenar;
         $wr = $skorTotal > 0 ? ($skorBenar / $skorTotal * 100) : 0;
         $bgBola = warnaBola($angka);
-        $bgHasil = $winlose === 'WINN' ? "\033[42m" : "\033[41m";
-        echo "\033[1;37mRESULT  \033[0m: {$bgBola} {$angka}{$huruf} \033[0m  {$bgHasil} $winlose \033[0m\n";
+        $bgHasil = $winlose === 'WINN' ? "\033[42m" : ($winlose === 'SKIP' ? "\033[45m" : "\033[41m");
+        echo "\033[1;37mRESULT  \033[0m: {$bgBola} {$angka}{$huruf} \033[0m  {$bgHasil} $winlose \033[0m" . ($winlose === 'SKIP' ? " (ungu, profit setengah)" : "") . "\n";
         echo "\n";
         echo "[ \033[32mW:$skorBenar\033[0m | \033[31mL:$kalah\033[0m | Total:$skorTotal | WR:" . ($wr >= 50 ? "\033[32m" : "\033[31m") . number_format($wr, 1) . "%\033[0m | WS:$winStreak/$maxWinStreak | LS:$loseStreak/$maxLoseStreak ]\n";
 
@@ -2209,7 +2597,7 @@ function jalankanWingo(): void
                 foreach ($mine['items'] as $o) {
                     if ((string)($o['period'] ?? '') !== $period) continue;
                     $win = (float)($o['betWinAmount'] ?? 0);
-                    $ket = $win > 0 ? 'MENANG' : 'KALAH';
+                    $ket = $winlose === 'SKIP' ? 'SKIP' : ($win > 0 ? 'MENANG' : 'KALAH');
                     echo "Taruhan: $ket, menang: $win koin\n";
                     break;
                 }
@@ -2314,12 +2702,7 @@ function jalankanX50(): void
             // 2. AUTO BET sesuai prediksi.
             // Martingale: taruhan = nominal x pengali^(kalah beruntun),
             // dibatasi martingaleMax level, setelah itu balik ke nominal awal.
-            $taruhan = $nominal;
-            $mgLevel = 0;
-            if ($martingale) {
-                $mgLevel = $loseStreak % $martingaleMax;
-                $taruhan = (int)round($nominal * pow($martingaleMult, $mgLevel));
-            }
+            $taruhan = taruhanBerikut($loseStreak);
             // Saldo dicek ulang tiap periode karena taruhan bisa membesar.
             // X50 memakai diamond + gold (server mengambil diamond dulu,
             // kekurangannya dari gold — sama seperti web).
@@ -2408,6 +2791,7 @@ function jalankanX50(): void
 
         // Nilai prediksi: WINN / LOSS + statistik W/L/Total/WR/WS/LS.
         // WS/LS menampilkan rekor beruntun TERBANYAK (tidak di-reset).
+        catatWl($aktual === $pilih, $loseStreak); // riwayat W/L + siklus Auto Parlay
         $skorTotal++;
         if ($aktual === $pilih) {
             $skorBenar++;
@@ -2542,12 +2926,7 @@ function jalankanDice(): void
             // 2. AUTO BET sesuai prediksi.
             // Martingale: taruhan = nominal x pengali^(kalah beruntun),
             // dibatasi martingaleMax level, setelah itu balik ke nominal awal.
-            $taruhan = $nominal;
-            $mgLevel = 0;
-            if ($martingale) {
-                $mgLevel = $loseStreak % $martingaleMax;
-                $taruhan = (int)round($nominal * pow($martingaleMult, $mgLevel));
-            }
+            $taruhan = taruhanBerikut($loseStreak);
             // Saldo dicek ulang tiap periode karena taruhan bisa membesar.
             // Dice memakai diamond + gold (server mengambil diamond dulu,
             // kekurangannya dari gold — sama seperti web).
@@ -2638,6 +3017,7 @@ function jalankanDice(): void
 
         // Nilai prediksi: WINN / LOSS + statistik W/L/Total/WR/WS/LS.
         // WS/LS menampilkan rekor beruntun TERBANYAK (tidak di-reset).
+        catatWl(in_array($pilih, $aktual, true), $loseStreak); // riwayat W/L + siklus Auto Parlay
         $skorTotal++;
         if (in_array($pilih, $aktual, true)) {
             $skorBenar++;
@@ -2756,11 +3136,15 @@ function jalankanDt(): void
         // Simpan daftar total saat ronde ini dimulai, untuk mendeteksi
         // hasil baru nanti (daftar bergeser satu saat ronde selesai).
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
-        $predEn = namaDt($pilih);
-        $oddsPilih = $dtOdds[$pilih] ?? 0;
+        [$pilihTampil, $pilihBet, $catatanWl] = terapkanPolaWl('dt', $pilih);
+        $predEn = namaDt($pilihTampil);
+        $oddsPilih = $dtOdds[$pilihTampil] ?? 0;
+        $predBetEn = namaDt($pilihBet);
+        $oddsBet = $dtOdds[$pilihBet] ?? 0;
         gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
         echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn ({$oddsPilih}x)\033[0m\n";
+        if ($catatanWl !== '') echo "$catatanWl\n";
         echo "\n";
 
         $betStatus = '';
@@ -2770,12 +3154,7 @@ function jalankanDt(): void
             // 2. AUTO BET sesuai prediksi.
             // Martingale: taruhan = nominal x pengali^(kalah beruntun),
             // dibatasi martingaleMax level, setelah itu balik ke nominal awal.
-            $taruhan = $nominal;
-            $mgLevel = 0;
-            if ($martingale) {
-                $mgLevel = $loseStreak % $martingaleMax;
-                $taruhan = (int)round($nominal * pow($martingaleMult, $mgLevel));
-            }
+            $taruhan = taruhanBerikut($loseStreak);
             // Saldo dicek ulang tiap periode karena taruhan bisa membesar.
             // Dragon Tiger memakai diamond + gold (server mengambil
             // diamond dulu, kekurangannya dari gold — sama seperti web).
@@ -2793,8 +3172,8 @@ function jalankanDt(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predEn {$oddsPilih}x)\n";
-            $betStatus = kirimTaruhan('dt', $roundId, $period, $pilih, $taruhan);
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predBetEn {$oddsBet}x)\n";
+            $betStatus = kirimTaruhan('dt', $roundId, $period, $pilihBet, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
 
@@ -2866,8 +3245,9 @@ function jalankanDt(): void
 
         // Nilai prediksi: WINN / LOSS + statistik W/L/Total/WR/WS/LS.
         // WS/LS menampilkan rekor beruntun TERBANYAK (tidak di-reset).
+        catatWl($aktual === $pilihBet, $loseStreak); // riwayat W/L + siklus Auto Parlay
         $skorTotal++;
-        if ($aktual === $pilih) {
+        if ($aktual === $pilihBet) {
             $skorBenar++;
             $winStreak++;
             $loseStreak = 0;
@@ -3013,9 +3393,18 @@ function jalankan5d(): void
             }
             $predEn = nama5d($pilih);
         }
+        [$pilihTampil, $pilihBet, $catatanWl] = terapkanPolaWl('5d', $pilih);
+        if ($pasar5d === 'posisi') {
+            $predEn = $posisiHuruf[$tab5d] . ' ' . ($pilihTampil === '13' ? 'HIGH' : 'LOW');
+            $predBetEn = $posisiHuruf[$tab5d] . ' ' . ($pilihBet === '13' ? 'HIGH' : 'LOW');
+        } else {
+            $predEn = nama5d($pilihTampil);
+            $predBetEn = nama5d($pilihBet);
+        }
         gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
         echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn (2x)" . ($pasar5d === 'posisi' ? '' : ' [SUM]') . "\033[0m\n";
+        if ($catatanWl !== '') echo "$catatanWl\n";
         echo "\n";
 
         $betStatus = '';
@@ -3025,12 +3414,7 @@ function jalankan5d(): void
             // 2. AUTO BET sesuai prediksi (saldo gold, seperti WinGo).
             // Martingale: taruhan = nominal x pengali^(kalah beruntun),
             // dibatasi martingaleMax level, setelah itu balik ke nominal awal.
-            $taruhan = $nominal;
-            $mgLevel = 0;
-            if ($martingale) {
-                $mgLevel = $loseStreak % $martingaleMax;
-                $taruhan = (int)round($nominal * pow($martingaleMult, $mgLevel));
-            }
+            $taruhan = taruhanBerikut($loseStreak);
             // Saldo dicek ulang tiap periode karena taruhan bisa membesar.
             // Server mengambil diamond dulu, kekurangannya dari gold
             // (sama seperti web) — jadi yang dicek diamond + gold.
@@ -3048,8 +3432,8 @@ function jalankan5d(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin (" . ($pasar5d === 'posisi' ? '' : 'SUM ') . "$predEn 2x)\n";
-            $betStatus = kirimTaruhan('5d', $roundId, $period, $pilih, $taruhan);
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m koin (" . ($pasar5d === 'posisi' ? '' : 'SUM ') . "$predBetEn 2x)\n";
+            $betStatus = kirimTaruhan('5d', $roundId, $period, $pilihBet, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
 
@@ -3130,16 +3514,17 @@ function jalankan5d(): void
             }
             $hlDigit = ($d >= 5) ? 'H' : 'L';
             $namaHasilTampil = "$namaHasil (" . $posisiHuruf[$posisiIdx] . "=$d, " . ($hlDigit === 'H' ? 'HIGH' : 'LOW') . ')';
-            $menang = ($pilih === '13') ? ($hlDigit === 'H') : ($hlDigit === 'L');
+            $menang = ($pilihBet === '13') ? ($hlDigit === 'H') : ($hlDigit === 'L');
         } else {
             $hlHasil = $sum >= 23 ? 'H' : 'L';
             $oeHasil = ($sum % 2 === 1) ? 'O' : 'E';
             $namaHasilTampil = "$namaHasil = $sum (" . ($hlHasil === 'H' ? 'HIGH' : 'LOW') . ', ' . ($oeHasil === 'O' ? 'ODD' : 'EVEN') . ')';
-            if ($pilih === '13') $menang = $hlHasil === 'H';
-            elseif ($pilih === '12') $menang = $hlHasil === 'L';
-            elseif ($pilih === '11') $menang = $oeHasil === 'O';
-            elseif ($pilih === '10') $menang = $oeHasil === 'E';
+            if ($pilihBet === '13') $menang = $hlHasil === 'H';
+            elseif ($pilihBet === '12') $menang = $hlHasil === 'L';
+            elseif ($pilihBet === '11') $menang = $oeHasil === 'O';
+            elseif ($pilihBet === '10') $menang = $oeHasil === 'E';
         }
+        catatWl($menang, $loseStreak); // riwayat W/L + siklus Auto Parlay
         $skorTotal++;
         if ($menang) {
             $skorBenar++;
@@ -3259,12 +3644,16 @@ function jalankanHilo(): void
         // Simpan daftar total saat ronde ini dimulai, untuk mendeteksi
         // hasil baru nanti (daftar bergeser satu saat ronde selesai).
         $totalAwal = ($histTotal !== null && isset($histTotal['stuffNames']) && is_array($histTotal['stuffNames'])) ? $histTotal['stuffNames'] : null;
-        $namaPilih = ['red' => 'RED', 'black' => 'BLACK', 'face' => 'J,Q,K,A'][$pilih] ?? $pilih;
-        $oddsPilih = $hiloTaruhan[$pilih]['odds'] ?? 2.0;
+        [$pilihTampil, $pilihBet, $catatanWl] = terapkanPolaWl('hilo', $pilih);
+        $namaPilih = ['red' => 'RED', 'black' => 'BLACK', 'face' => 'J,Q,K,A'][$pilihTampil] ?? $pilihTampil;
+        $oddsPilih = $hiloTaruhan[$pilihTampil]['odds'] ?? 2.0;
+        $namaBet = ['red' => 'RED', 'black' => 'BLACK', 'face' => 'J,Q,K,A'][$pilihBet] ?? $pilihBet;
+        $oddsBet = $hiloTaruhan[$pilihBet]['odds'] ?? 2.0;
         $predEn = $namaPilih;
         gambarUlangHeader(); // gambar ulang logo kalau layar berubah ukuran
         echo "\033[1;33mPERIODE \033[0m: \033[1;37m$period\033[0m\n";
         echo "\033[1;32mPREDIKSI\033[0m: \033[1;36m$predEn (" . sprintf('%g', $oddsPilih) . "x)\033[0m\n";
+        if ($catatanWl !== '') echo "$catatanWl\n";
         echo "\n";
 
         $betStatus = '';
@@ -3278,12 +3667,7 @@ function jalankanHilo(): void
             // dihapus v2.4.5 — jadi progresi pengali biasa sudah
             // menutup kerugian (menang J,Q,K,A profitnya besar,
             // misal rugi 7000, taruhan 8000 menang = +9000).
-            $taruhan = $nominal;
-            $mgLevel = 0;
-            if ($martingale) {
-                $mgLevel = $loseStreak % $martingaleMax;
-                $taruhan = (int)round($nominal * pow($martingaleMult, $mgLevel));
-            }
+            $taruhan = taruhanBerikut($loseStreak);
             // Saldo dicek ulang tiap periode karena taruhan bisa membesar.
             // Server mengambil diamond dulu, kekurangannya dari gold
             // (sama seperti web) — jadi yang dicek diamond + gold.
@@ -3301,8 +3685,8 @@ function jalankanHilo(): void
                 echo "\033[1;31mDiamond ($saldo) + Gold ($saldoGold) = " . saldoTersedia() . " lebih kecil dari taruhan ($taruhan). Bot berhenti.\033[0m\n";
                 break;
             }
-            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($predEn " . sprintf('%g', $oddsPilih) . "x)\n";
-            $betStatus = kirimTaruhan('hilo', $roundId, $period, $pilih, $taruhan);
+            echo "\033[1;36mTARUHAN \033[0m: \033[1;33m$taruhan\033[0m diamond ($namaBet " . sprintf('%g', $oddsBet) . "x)\n";
+            $betStatus = kirimTaruhan('hilo', $roundId, $period, $pilihBet, $taruhan);
             tampilSaldoTarget(); // SALDO di samping TARUHAN
         }
 
@@ -3376,13 +3760,14 @@ function jalankanHilo(): void
             $kelompokHasil = in_array($kartu['rank'], ['J', 'Q', 'K', 'A'], true) ? 'J,Q,K,A' : '2~9';
             $namaHasilTampil = "$namaHasil ($warnaHasil, $kelompokHasil)";
             $menang = false;
-            if ($pilih === 'red') $menang = $kartu['warna'] === 'R';
-            elseif ($pilih === 'black') $menang = $kartu['warna'] === 'B';
-            elseif ($pilih === 'face') $menang = $kelompokHasil === 'J,Q,K,A';
+            if ($pilihBet === 'red') $menang = $kartu['warna'] === 'R';
+            elseif ($pilihBet === 'black') $menang = $kartu['warna'] === 'B';
+            elseif ($pilihBet === 'face') $menang = $kelompokHasil === 'J,Q,K,A';
         }
 
         // Nilai prediksi: WINN / LOSS + statistik W/L/Total/WR/WS/LS.
         // WS/LS menampilkan rekor beruntun TERBANYAK (tidak di-reset).
+        catatWl($menang, $loseStreak); // riwayat W/L + siklus Auto Parlay
         $skorTotal++;
         if ($menang) {
             $skorBenar++;
